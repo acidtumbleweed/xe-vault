@@ -2,7 +2,7 @@
 <div class="lock" data-lock>
     <div class="lock-card">
         <h1 class="brand"><img src="/icon.png" alt="" width="36" height="36"> xe-vault</h1>
-        <p class="lead">Your passwords live in the encrypted vault on your own removable drive, never on this computer. Plug the drive in and type the vault's password.</p>
+        <p class="lead">Your passwords and files live in the encrypted vault on your own removable drive, never on this computer. Plug the drive in and type the vault's password.</p>
         <div class="drives" data-drives><p class="muted">Looking for drives…</p></div>
         <form class="unlock" data-unlock hidden>
             <label class="field">Vault password <input type="password" name="password" autocomplete="current-password" spellcheck="false" data-pw></label>
@@ -18,10 +18,11 @@
     <aside class="side">
         <h1 class="brand"><img src="/icon.png" alt="" width="26" height="26"> xe-vault</h1>
         <p class="small muted drive-line" data-drive-line></p>
-        <input type="search" class="search" placeholder="Search  ( / )" aria-label="Search passwords" data-search autocomplete="off" spellcheck="false">
+        <input type="search" class="search" placeholder="Search  ( / )" aria-label="Search passwords and files" data-search autocomplete="off" spellcheck="false">
         <nav class="cats" data-cats aria-label="Categories"></nav>
         <div class="side-foot">
             <button type="button" class="link" data-new-cat>＋ New category</button>
+            <button type="button" data-copy title="Copy everything xe-vault keeps here onto another drive, for a backup">⇄ Copy to another drive</button>
             <div class="row2">
                 <button type="button" data-settings title="Settings">⚙ Settings</button>
                 <button type="button" data-lock-now title="Lock the vault (Ctrl+L)">🔒 Lock</button>
@@ -31,6 +32,7 @@
     </aside>
     <main class="main" data-main></main>
 </div>
+<input type="file" multiple hidden data-file-input aria-hidden="true" tabindex="-1">
 
 <div class="modal" data-entry-dialog hidden>
     <form class="dialog" role="dialog" aria-modal="true" aria-labelledby="entry-title" data-entry-form autocomplete="off">
@@ -86,6 +88,52 @@
             <span class="small bad-text" data-cat-error></span>
             <button type="button" data-close>Cancel</button>
             <button type="submit" class="primary">Save</button>
+        </footer>
+    </form>
+</div>
+
+<div class="modal" data-file-dialog hidden>
+    <form class="dialog" role="dialog" aria-modal="true" aria-labelledby="file-title" data-file-form autocomplete="off">
+        <header>
+            <h2 id="file-title" data-file-heading>File</h2>
+            <button type="button" class="close" data-close aria-label="Close">✕</button>
+        </header>
+        <div class="dialog-body">
+            <p class="small muted" data-file-facts></p>
+            <label class="field">Name <input name="name" maxlength="255" required spellcheck="false"></label>
+            <label class="field">Category <select name="category" data-file-cats></select></label>
+            <label class="field" data-file-new-cat-field hidden>The new category's name <input name="new_category" maxlength="60" placeholder="Work, Banking, Family…"></label>
+            <label class="field">Notes <textarea name="notes" rows="3" maxlength="2000" placeholder="What it is, where it came from…"></textarea></label>
+        </div>
+        <footer>
+            <button type="button" class="danger" data-file-delete>Delete</button>
+            <button type="button" data-file-save-copy>⤓ Save a copy</button>
+            <span class="small bad-text" data-file-error></span>
+            <button type="button" data-close>Cancel</button>
+            <button type="submit" class="primary">Save</button>
+        </footer>
+    </form>
+</div>
+
+<div class="modal" data-copy-dialog hidden>
+    <form class="dialog narrow" role="dialog" aria-modal="true" aria-labelledby="copy-title" data-copy-form autocomplete="off">
+        <header>
+            <h2 id="copy-title">Copy to another drive</h2>
+            <button type="button" class="close" data-close aria-label="Close">✕</button>
+        </header>
+        <div class="dialog-body">
+            <p class="small muted">A backup: everything xe-vault keeps on this drive is copied into the vault on another one, encrypted again with that vault's key. Copying from the backup to a drive works the same way round.</p>
+            <div class="drives" data-copy-drives></div>
+            <p class="small summary" data-copy-summary hidden></p>
+            <label class="field" data-copy-field hidden><span data-copy-pw-label>That vault's password</span> <input type="password" name="password" autocomplete="off" spellcheck="false"></label>
+            <label class="field" data-copy-new hidden>The same again <input type="password" name="password2" autocomplete="off" spellcheck="false"></label>
+            <p class="small muted" data-copy-new hidden>That drive has no vault yet, so one is made there with this password. Every xe app that uses the drive vault shares it.</p>
+        </div>
+        <footer>
+            <span class="small bad-text" data-copy-error></span>
+            <span class="small muted" data-busy></span>
+            <button type="button" data-close>Cancel</button>
+            <button type="submit" class="primary" data-copy-go disabled>Copy</button>
         </footer>
     </form>
 </div>

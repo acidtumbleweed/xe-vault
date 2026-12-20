@@ -1,15 +1,15 @@
 {
     "id": "com.acidtumbleweed.xevault",
     "name": "xe-vault",
-    "version": "0.1.1",
-    "description": "Your passwords in the encrypted vault on your own removable drive: plug it in, type its password, copy what you need.",
+    "version": "0.2.0",
+    "description": "Your passwords and files in the encrypted vault on your own removable drive: plug it in, type its password, copy what you need, back it up onto another drive.",
     "docroot": "public",
     "entry": "public/index.php",
     "start": "/",
     "php": {
         "version": ">=8.2",
         "extensions": ["json", "mbstring", "sodium"],
-        "ini": { "memory_limit": "256M", "max_execution_time": "0" },
+        "ini": { "memory_limit": "512M", "max_execution_time": "0" },
         "workers": 4
     },
     "window": {
