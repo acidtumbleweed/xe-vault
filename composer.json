@@ -1,0 +1,26 @@
+{
+    "name": "acidtumbleweed/xe-vault",
+    "description": "xe-vault: your passwords in the encrypted vault on your own removable drive. A phpxe-desktop app.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.2",
+        "ext-sodium": "*",
+        "ext-mbstring": "*",
+        "acidtumbleweed/phpxe": "dev-main",
+        "acidtumbleweed/phpxe-desktop": "dev-main"
+    },
+    "repositories": [
+        { "type": "vcs", "url": "https://github.com/acidtumbleweed/phpxe" },
+        { "type": "vcs", "url": "https://github.com/acidtumbleweed/phpxe-desktop" }
+    ],
+    "autoload": {
+        "psr-4": { "XeVault\\": "src/", "XeAgent\\": "lib/" }
+    },
+    "scripts": {
+        "build": "phpxe build pages build --config=phpxe.json --format=php",
+        "test": "php tests/run.php"
+    },
+    "minimum-stability": "dev",
+    "prefer-stable": true
+}

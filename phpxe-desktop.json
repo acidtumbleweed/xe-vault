@@ -1,0 +1,37 @@
+{
+    "id": "com.acidtumbleweed.xevault",
+    "name": "xe-vault",
+    "version": "0.1.0",
+    "description": "Your passwords in the encrypted vault on your own removable drive: plug it in, type its password, copy what you need.",
+    "docroot": "public",
+    "entry": "public/index.php",
+    "start": "/",
+    "php": {
+        "version": ">=8.2",
+        "extensions": ["json", "mbstring", "sodium"],
+        "ini": { "memory_limit": "256M", "max_execution_time": "0" },
+        "workers": 4
+    },
+    "window": {
+        "width": 1040,
+        "height": 720,
+        "minWidth": 720,
+        "minHeight": 480,
+        "icon": "icon.png",
+        "background": "#15171b"
+    },
+    "build": {
+        "mode": "bundled",
+        "protect": "pack",
+        "before": ["vendor/bin/phpxe build pages build --config=phpxe.json --format=php"],
+        "exclude": ["*.md", "tests/", "pages/", "composer.lock", "storage/", "dist/", "docs/", "bin/release.sh"]
+    },
+    "dev": {
+        "watch": ["pages", "components", "src", "lib", "public"],
+        "run": ["vendor/bin/phpxe build pages build --config=phpxe.json --format=php"]
+    },
+    "install": {
+        "prompt": true,
+        "categories": ["Utility", "Security"]
+    }
+}
