@@ -1,7 +1,7 @@
 {
     "id": "com.acidtumbleweed.xevault",
     "name": "xe-vault",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "description": "Your passwords in the encrypted vault on your own removable drive: plug it in, type its password, copy what you need.",
     "docroot": "public",
     "entry": "public/index.php",
