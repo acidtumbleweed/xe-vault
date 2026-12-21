@@ -1,8 +1,13 @@
 // xe-vault's page: the lock screen (the drives plugged in, the vault's password), then the passwords and files by
-// category, each password with a copy button, each file with a Save a copy button. Everything comes from /api (see
-// public/index.php). The vault key the server hands back at unlocking lives in this module's memory only and goes with
-// every request; locking drops it. Nothing secret is ever put into markup: elements are built with h() and passwords
-// set as text.
+// category, each password with a copy button, each file with a Save a copy button. The vault itself is store.js: the
+// password is stretched and the items are sealed and opened here in the page (format.js, document.js), and the server
+// (backend.js → public/index.php) only keeps the files. Nothing secret is ever put into markup: elements are built with
+// h() and passwords set as text.
+
+import { store } from './store.js';
+import { backend } from './backend.js';
+import { MIN_PASSWORD } from './format.js';
+import { MAX_FILE, sizeText as size } from './document.js';
 
 const qs = (sel, root = document) => root.querySelector(sel);
 const qsa = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -30,20 +35,6 @@ const svg = (d) => {
 };
 const copyIcon = () => svg('M5.5 5.5V3.3a1 1 0 0 1 1-1h6.2a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1h-2.2M3.3 5.5h6.2a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H3.3a1 1 0 0 1-1-1V6.5a1 1 0 0 1 1-1z');
 
-async function answer(res) {
-  let data = null;
-  try { data = await res.json(); } catch { /* not JSON */ }
-  if (!res.ok || data?.error) {
-    const message = (typeof data?.error === 'string' ? data.error : null) || `${res.status} ${res.statusText}`;
-    if (res.status === 404 && /plugged in/.test(message)) lock(message);
-    throw new Error(message);
-  }
-  return data;
-}
-const headers = { 'Content-Type': 'application/json', 'X-Xe-Vault': '1' };
-const get = async (url) => answer(await fetch(url, { headers: { Accept: 'application/json' } }));
-const post = async (url, body) => answer(await fetch(url, { method: 'POST', headers, body: JSON.stringify(body ?? {}) }));
-
 let toastTimer = 0;
 function toast(text, bad = false) {
   const el = qs('[data-toast]');
@@ -62,7 +53,6 @@ function when(iso) {
   return today ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' });
 }
 const secs = (s) => (s >= 60 ? plural(Math.round(s / 60), 'minute', 'minutes') : plural(s, 'second', 'seconds'));
-const size = (n) => (n < 1024 ? plural(n, 'byte', 'bytes') : n < 1048576 ? `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB` : `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`);
 const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
 
 /** Settings of the page itself (nothing secret): kept in the window's own storage. */
@@ -77,7 +67,10 @@ function numberSetting(name, fallback) {
   return localStorage.getItem(name) === null || Number.isNaN(v) ? fallback : v;
 }
 
-const state = { drives: [], minPassword: 10, desktop: false, maxFile: 20 * 1048576, drive: null, key: null, data: null, saved: '', cat: 'all', q: '', shown: new Set() };
+/** What the page shows: the drives, and (unlocked) the store's document as last drawn. */
+const state = { drives: [], desktop: false, drive: null, unlocked: false, data: null, saved: '', cat: 'all', q: '', shown: new Set() };
+backend.ongone = (message) => lock(message);
+store.onreload = (r) => apply(r);
 const lockEl = qs('[data-lock]');
 const appEl = qs('[data-app]');
 
@@ -86,16 +79,14 @@ const appEl = qs('[data-app]');
 let drivesSeen = '';
 async function pollDrives() {
   let d;
-  try { d = await get('/api/drives'); } catch (e) {
-    if (!state.key) { const box = qs('[data-drives]'); box.replaceChildren(h('p', { class: 'bad-text' }, `The drives can't be read: ${e.message}`)); }
+  try { d = await backend.drives(); } catch (e) {
+    if (!state.unlocked) { const box = qs('[data-drives]'); box.replaceChildren(h('p', { class: 'bad-text' }, `The drives can't be read: ${e.message}`)); }
     return;
   }
   state.drives = d.drives;
-  state.minPassword = d.min_password;
   state.desktop = d.desktop;
-  state.maxFile = d.max_file;
   const seen = JSON.stringify(state.drives.map((x) => [x.path, x.vault, x.passwords, x.writable, x.saved, x.files]));
-  if (state.key) {
+  if (state.unlocked) {
     if (!state.drives.some((x) => x.path === state.drive)) lock('The drive was unplugged, so the vault is locked.');
     else if (seen !== drivesSeen && !qs('[data-copy-dialog]').hidden) drawCopyDrives();
     drivesSeen = seen;
@@ -161,11 +152,11 @@ qs('[data-unlock]').addEventListener('submit', async (e) => {
   const create = !x.vault;
   const password = form.password.value;
   if (password === '') { err.textContent = 'Type the vault\'s password.'; return; }
-  if (create && password.length < state.minPassword) { err.textContent = `Use at least ${state.minPassword} characters (a few words is good).`; return; }
+  if (create && [...password].length < MIN_PASSWORD) { err.textContent = `Use at least ${MIN_PASSWORD} characters (a few words is good).`; return; }
   if (create && password !== form.password2.value) { err.textContent = 'The two passwords aren\'t the same.'; return; }
   busy(form, true, create ? 'Making the vault… a strong password takes a moment.' : 'Opening… a strong password takes a moment.');
   try {
-    const r = await post('/api/unlock', { drive: x.path, password, create, password2: form.password2.value });
+    const r = await store.unlock(x.path, password, create);
     form.reset();
     opened(x, r, create);
   } catch (e2) {
@@ -180,7 +171,7 @@ qs('[data-unlock]').addEventListener('submit', async (e) => {
 function opened(drive, r, created) {
   state.drive = drive.path;
   state.driveName = drive.name;
-  state.key = r.key;
+  state.unlocked = true;
   state.data = r.data;
   state.saved = r.saved;
   state.cat = 'all';
@@ -197,8 +188,9 @@ function opened(drive, r, created) {
 }
 
 function lock(reason = '') {
-  if (!state.key) return;
-  state.key = null;
+  if (!state.unlocked) return;
+  store.lock();
+  state.unlocked = false;
   state.data = null;
   state.drive = null;
   state.shown.clear();
@@ -428,7 +420,7 @@ async function pickFiles() {
     try { paths = await window.phpxe.dialog.open({ multiple: true, title: 'Files for the vault' }); } catch { paths = undefined; }
     if (paths !== undefined) {
       const list = Array.isArray(paths) ? paths : typeof paths === 'string' ? [paths] : [];
-      if (list.length) await addMany(list.map((p) => ({ name: p.split(/[\\/]/).pop(), path: p })), (it, category) => post('/api/files/add', { drive: state.drive, key: state.key, category, path: it.path }));
+      if (list.length) await addMany(list.map((p) => ({ name: p.split(/[\\/]/).pop(), path: p })), async (it, category) => store.addFile(it.name, '', await backend.readFile(it.path), category));
       return;
     }
   }
@@ -439,11 +431,10 @@ qs('[data-file-input]').addEventListener('change', (e) => {
   e.target.value = '';
 });
 
-/** Files from the browser (its file input or a drop): each goes as one JSON line + its bytes. */
+/** Files from the browser (its file input or a drop): read here, sealed here. */
 const addBlobs = (files) => addMany([...files], async (f, category) => {
-  if (f.size > state.maxFile) throw new Error(`a file can be ${Math.round(state.maxFile / 1048576)} MB at most; this one is ${size(f.size)}`);
-  const head = JSON.stringify({ drive: state.drive, key: state.key, name: f.name, type: f.type, category });
-  return answer(await fetch('/api/files/add', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Xe-Vault': '1' }, body: new Blob([`${head}\n`, f]) }));
+  if (f.size > MAX_FILE) throw new Error(`a file can be ${Math.round(MAX_FILE / 1048576)} MB at most; this one is ${size(f.size)}`);
+  return store.addFile(f.name, f.type, new Uint8Array(await f.arrayBuffer()), category);
 });
 
 let adding = false;
@@ -456,12 +447,12 @@ async function addMany(items, send) {
   const errors = [];
   try {
     for (const [i, it] of items.entries()) {
-      if (!state.key) break;
+      if (!state.unlocked) break;
       toast(items.length > 1 ? `Adding ${it.name}… (${i + 1} of ${items.length})` : `Adding ${it.name}…`);
       try { apply(await send(it, category)); done++; } catch (e) { errors.push(`${it.name}: ${e.message}`); }
     }
   } finally { adding = false; }
-  if (!state.key) return;
+  if (!state.unlocked) return;
   if (errors.length) toast(`${done ? `${plural(done, 'file', 'files')} added. ` : ''}Not added: ${errors.join(' · ')}`, true);
   else if (done) toast(`${plural(done, 'file', 'files')} added to the drive.`);
 }
@@ -470,11 +461,11 @@ async function addMany(items, send) {
 const mainEl = qs('[data-main]');
 const hasFiles = (e) => [...(e.dataTransfer?.types ?? [])].includes('Files');
 let dragDepth = 0;
-mainEl.addEventListener('dragenter', (e) => { if (!state.key || !hasFiles(e)) return; e.preventDefault(); dragDepth++; mainEl.classList.add('drop'); });
-mainEl.addEventListener('dragover', (e) => { if (!state.key || !hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+mainEl.addEventListener('dragenter', (e) => { if (!state.unlocked || !hasFiles(e)) return; e.preventDefault(); dragDepth++; mainEl.classList.add('drop'); });
+mainEl.addEventListener('dragover', (e) => { if (!state.unlocked || !hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
 mainEl.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; mainEl.classList.remove('drop'); } });
 mainEl.addEventListener('drop', (e) => {
-  if (!state.key || !hasFiles(e)) return;
+  if (!state.unlocked || !hasFiles(e)) return;
   e.preventDefault();
   dragDepth = 0;
   mainEl.classList.remove('drop');
@@ -491,16 +482,16 @@ async function saveCopy(f) {
     if (path === null) return;
     if (typeof path === 'string' && path !== '') {
       try {
-        const r = await post('/api/files/export', { drive: state.drive, key: state.key, id: f.id, path });
+        const { data } = await store.getFile(f.id);
+        const r = await backend.writeFile(path, data);
         toast(`A copy is saved at ${r.path}.`);
       } catch (e) { toast(`It couldn't be saved: ${e.message}`, true); }
       return;
     }
   }
   try {
-    const res = await fetch('/api/files/get', { method: 'POST', headers, body: JSON.stringify({ drive: state.drive, key: state.key, id: f.id }) });
-    if (!res.ok) await answer(res);
-    const url = URL.createObjectURL(await res.blob());
+    const { data } = await store.getFile(f.id);
+    const url = URL.createObjectURL(new Blob([data], { type: f.type || 'application/octet-stream' }));
     const a = h('a', { href: url, download: f.name });
     document.body.append(a);
     a.click();
@@ -603,7 +594,7 @@ async function chosenCategory(form) {
   if (category === '+new') {
     const name = form.new_category.value.trim();
     if (name === '') throw new Error('Name the new category (or pick one).');
-    const r = await post('/api/categories/save', { drive: state.drive, key: state.key, category: { name } });
+    const r = await store.putCategory({ name });
     category = r.id;
     apply(r);
   }
@@ -619,7 +610,7 @@ entryForm.addEventListener('submit', async (ev) => {
     const category = await chosenCategory(entryForm);
     const entry = { id: entryForm.dataset.id || undefined, title: entryForm.title.value, username: entryForm.username.value, password: entryForm.password.value,
       url: entryForm.url.value, notes: entryForm.notes.value, category };
-    const r = await post('/api/entries/save', { drive: state.drive, key: state.key, entry });
+    const r = await store.putEntry(entry);
     apply(r);
     closeDialogs();
     toast('Saved to the drive.');
@@ -634,7 +625,7 @@ qs('[data-entry-delete]').addEventListener('click', async () => {
   const e = state.data?.entries.find((x) => x.id === id);
   if (!e || !await confirmBox(`Delete “${e.title}”? It's gone from the drive for good.`)) return;
   try {
-    apply(await post('/api/entries/delete', { drive: state.drive, key: state.key, id }));
+    apply(await store.deleteEntry(id));
     closeDialogs();
     toast('Deleted.');
   } catch (err) { qs('[data-entry-error]').textContent = err.message; }
@@ -679,7 +670,7 @@ fileForm.addEventListener('submit', async (ev) => {
   qsa('button', fileForm).forEach((b) => { b.disabled = true; });
   try {
     const category = await chosenCategory(fileForm);
-    const r = await post('/api/files/save', { drive: state.drive, key: state.key, file: { id: fileForm.dataset.id, name: fileForm.name.value, notes: fileForm.notes.value, category } });
+    const r = await store.putFile({ id: fileForm.dataset.id, name: fileForm.name.value, notes: fileForm.notes.value, category });
     apply(r);
     closeDialogs();
     toast('Saved to the drive.');
@@ -698,7 +689,7 @@ qs('[data-file-delete]').addEventListener('click', async () => {
   const f = state.data?.files.find((x) => x.id === id);
   if (!f || !await confirmBox(`Delete “${f.name}”? It's gone from the drive for good.`)) return;
   try {
-    apply(await post('/api/files/delete', { drive: state.drive, key: state.key, id }));
+    apply(await store.deleteFile(id));
     closeDialogs();
     toast('Deleted.');
   } catch (err) { qs('[data-file-error]').textContent = err.message; }
@@ -725,7 +716,7 @@ qs('[data-new-cat]').addEventListener('click', () => catDialog(null));
 catForm.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   try {
-    const r = await post('/api/categories/save', { drive: state.drive, key: state.key, category: { id: catForm.dataset.id || undefined, name: catForm.name.value } });
+    const r = await store.putCategory({ id: catForm.dataset.id || undefined, name: catForm.name.value });
     if (!catForm.dataset.id) state.cat = r.id;
     apply(r);
     closeDialogs();
@@ -736,7 +727,7 @@ qs('[data-cat-delete]').addEventListener('click', async () => {
   const c = state.data?.categories.find((x) => x.id === id);
   if (!c || !await confirmBox(`Delete the category “${c.name}”? Its passwords and files stay, with no category.`)) return;
   try {
-    apply(await post('/api/categories/delete', { drive: state.drive, key: state.key, id }));
+    apply(await store.deleteCategory(id));
     closeDialogs();
   } catch (e) { qs('[data-cat-error]').textContent = e.message; }
 });
@@ -794,11 +785,11 @@ copyForm.addEventListener('submit', async (ev) => {
   const create = !x.vault;
   const password = copyForm.password.value;
   if (password === '') { err.textContent = create ? 'Choose a password for the new vault.' : 'Type that vault\'s password.'; copyForm.password.focus(); return; }
-  if (create && password.length < state.minPassword) { err.textContent = `Use at least ${state.minPassword} characters (a few words is good).`; return; }
+  if (create && [...password].length < MIN_PASSWORD) { err.textContent = `Use at least ${MIN_PASSWORD} characters (a few words is good).`; return; }
   if (create && password !== copyForm.password2.value) { err.textContent = 'The two passwords aren\'t the same.'; return; }
   busy(copyForm, true, 'Copying… a strong password takes a moment.');
   try {
-    const r = await post('/api/copy', { drive: state.drive, key: state.key, to: x.path, password, create, password2: copyForm.password2.value });
+    const r = await store.copyTo(x.path, password, create);
     busy(copyForm, false);
     closeDialogs();
     drivesSeen = '';
@@ -822,7 +813,7 @@ qs('[data-settings]').addEventListener('click', () => {
   qs('[data-clipclear]').value = String(settings.clipclear);
   qs('[data-password-form]').reset();
   qs('[data-password-error]').textContent = '';
-  qs('[data-minlength]').minLength = state.minPassword;
+  qs('[data-minlength]').minLength = MIN_PASSWORD;
   qs('[data-settings-dialog]').hidden = false;
 });
 qs('[data-autolock]').addEventListener('change', (e) => { settings.autolock = Number(e.target.value); touched(); });
@@ -832,11 +823,11 @@ qs('[data-password-form]').addEventListener('submit', async (ev) => {
   const f = ev.currentTarget;
   const err = qs('[data-password-error]');
   err.textContent = '';
-  if (f.new.value.length < state.minPassword) { err.textContent = `Use at least ${state.minPassword} characters.`; return; }
+  if ([...f.new.value].length < MIN_PASSWORD) { err.textContent = `Use at least ${MIN_PASSWORD} characters.`; return; }
   if (f.new.value !== f.new2.value) { err.textContent = 'The two new passwords aren\'t the same.'; return; }
   qsa('button, input', f).forEach((el) => { el.disabled = true; });
   try {
-    await post('/api/password', { drive: state.drive, old: f.old.value, new: f.new.value, new2: f.new2.value });
+    await store.changePassword(f.old.value, f.new.value);
     f.reset();
     toast('The vault\'s password is changed.');
   } catch (e) { err.textContent = e.message; } finally { qsa('button, input', f).forEach((el) => { el.disabled = false; }); }
@@ -860,7 +851,7 @@ let idleTimer = 0;
 /** The vault locks by itself after a while without being used (settings). */
 function touched() {
   clearTimeout(idleTimer);
-  if (!state.key || settings.autolock <= 0) return;
+  if (!state.unlocked || settings.autolock <= 0) return;
   idleTimer = setTimeout(() => lock(`Locked after ${plural(settings.autolock, 'minute', 'minutes')} without being used.`), settings.autolock * 60_000);
 }
 for (const ev of ['pointerdown', 'keydown', 'wheel']) document.addEventListener(ev, touched, { passive: true });
@@ -870,7 +861,7 @@ qs('[data-search]').addEventListener('input', (e) => { state.q = e.target.value;
 document.addEventListener('keydown', (e) => {
   const inField = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
   if (e.key === 'Escape' && qsa('.modal').some((m) => !m.hidden)) { closeDialogs(); return; }
-  if (!state.key) return;
+  if (!state.unlocked) return;
   if (e.key === '/' && !inField) { e.preventDefault(); qs('[data-search]').focus(); }
   else if (e.key.toLowerCase() === 'l' && e.ctrlKey && !e.shiftKey && !e.altKey) { e.preventDefault(); lock(); }
 });

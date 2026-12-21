@@ -1,13 +1,16 @@
 <?php
 
 /*
- * xe-vault's tests: php tests/run.php. Drives are folders in a temp directory (Vault::$root / $mounts, as xe-agent's
- * own tests do), Argon2id at its cheapest. The last test starts php -S on a free port and goes through the routes.
+ * xe-vault's PHP tests: php tests/run.php (composer test runs these, then the JavaScript ones: node --test
+ * tests/js/*.test.mjs, where the page's crypto and document rules live, and where PHP and JavaScript open each other's
+ * vaults). Here: the file store (src/Items.php) on fake drives (Vault::$root / $mounts, as xe-agent's own tests do),
+ * then the routes on php -S. Items are made with lib/Vault.php, xe-agent's copy, Argon2id at its cheapest.
  */
 
 use XeAgent\Clock;
 use XeAgent\Vault;
-use XeVault\Store;
+use XeVault\Items;
+use XeVault\Stale;
 
 require __DIR__ . '/../vendor/autoload.php';
 
@@ -45,7 +48,7 @@ function same(mixed $want, mixed $got, string $what = ''): void
     if ($want !== $got)
         throw new \RuntimeException("$what\n     want " . json_encode($want) . "\n     got  " . json_encode($got));
 }
-function rejected(callable $fn, string $words): void
+function rejected(callable $fn, string $words, ?string $class = null): void
 {
     try
     {
@@ -53,310 +56,154 @@ function rejected(callable $fn, string $words): void
     }
     catch (\Throwable $e)
     {
-        if (stripos($e->getMessage(), $words) !== false)
-            return;
-        throw new \RuntimeException('wrong error: ' . $e->getMessage());
+        if (stripos($e->getMessage(), $words) === false)
+            throw new \RuntimeException('wrong error: ' . $e->getMessage());
+        if ($class !== null && !($e instanceof $class))
+            throw new \RuntimeException('wrong kind of error: ' . get_class($e));
+        return;
     }
     throw new \RuntimeException("expected an error about \"$words\"");
 }
 
-/** Two drives plugged in, red and blue, in a fresh root. */
+/** Two fresh fake drives, red and blue, plugged in. */
 function drives(): array
 {
     global $tmp;
     static $n = 0;
-    $root = "$tmp/d" . ++$n;
-    foreach (['red', 'blue'] as $d)
-        mkdir("$root/run/media/me/$d", 0700, true);
+    $n++;
+    $root = "$tmp/d$n";
+    foreach (['red', 'blue'] as $name)
+        mkdir("$root/run/media/you/$name", 0700, true);
     Vault::$root = $root;
-    Vault::$mounts = "/dev/sdb1 $root/run/media/me/red vfat rw 0 0\n/dev/sdc1 $root/run/media/me/blue ext4 rw 0 0\n/dev/sda1 / ext4 rw 0 0\n";
-    return ["$root/run/media/me/red", "$root/run/media/me/blue"];
+    Vault::$mounts = "/dev/sda1 $root/run/media/you/red vfat rw 0 0\n/dev/sdb1 $root/run/media/you/blue vfat rw 0 0\n/dev/root / ext4 rw 0 0\n";
+    return ["$root/run/media/you/red", "$root/run/media/you/blue"];
+}
+const PW = 'correct horse battery staple';
+const APP = Items::APP;
+/** An item's text as xe-agent's Vault writes it, made on a scratch drive. */
+function item_text(string $key, string $name, string $label, string $data, ?array $lock = null): string
+{
+    global $tmp;
+    $scratch = "$tmp/scratch-" . bin2hex(random_bytes(3));
+    mkdir($scratch);
+    Vault::Seal($scratch, $key, APP, $name, $label, $data, $lock);
+    $text = file_get_contents("$scratch/xe-vault/" . APP . "/$name.xev");
+    exec('rm -rf ' . escapeshellarg($scratch));
+    return $text;
 }
 
-const PW = 'correct horse battery staple';
-
-test('drives: removable ones only, with whether they hold a vault and passwords', function () {
-    [$red] = drives();
-    $d = Store::Drives();
-    same(2, count($d));
+test('drives: removable ones only, with the vault and what xe-vault has there', function () {
+    [$red, $blue] = drives();
+    $d = Items::Drives();
     same(['red', 'blue'], array_column($d, 'name'));
-    same(false, $d[0]['vault']);
-    same(false, $d[0]['passwords']);
-    rejected(fn() => Store::Load('/somewhere/else', str_repeat('0', 64)), 'plugged in');
-    Store::Unlock($red, PW, true);
-    $d = Store::Drives();
-    same(true, $d[0]['vault'], 'a vault now');
-    same(false, $d[0]['passwords'], 'but no passwords yet');
-    same(false, $d[1]['vault']);
+    same([false, false], array_column($d, 'vault'));
+    same(['path', 'name', 'writable', 'vault', 'id', 'passwords', 'saved', 'files'], array_keys($d[0]));
+    $key = Vault::Create($red, PW);
+    $d = Items::Drives();
+    same([true, false], array_column($d, 'vault'));
+    same(Vault::Head($red)['id'], $d[0]['id']);
+    same([false, '', 0], [$d[0]['passwords'], $d[0]['saved'], $d[0]['files']], 'a vault with nothing of xe-vault\'s yet');
+    Items::Put($red, Items::NAME, item_text($key, Items::NAME, 'Passwords', '{}'), '');
+    Items::Put($red, 'file-abcdefabcdef', item_text($key, 'file-abcdefabcdef', 'File', 'x'), '');
+    $d = Items::Drives();
+    same([true, '2026-12-20T10:00:00Z', 1], [$d[0]['passwords'], $d[0]['saved'], $d[0]['files']]);
+    rejected(fn() => Vault::Drive("$red/../nothing"), 'plugged in');
 });
 
-test('unlock: a new vault, the right and the wrong password, the key the page holds', function () {
+test('the head: a new vault is made from the page\'s head, with the README; a changed one must be the same vault\'s', function () {
     [$red] = drives();
-    rejected(fn() => Store::Unlock($red, 'short', true), 'at least');
-    rejected(fn() => Store::Unlock($red, PW), 'no vault');
-    $r = Store::Unlock($red, PW, true);
-    ok(preg_match('~^[0-9a-f]{64}$~', $r['key']) === 1, 'the key is 32 bytes in hex');
-    same(['categories' => [], 'entries' => [], 'files' => []], $r['data'], 'an empty document');
-    same('', $r['saved']);
-    rejected(fn() => Store::Unlock($red, PW, true), 'already');
-    rejected(fn() => Store::Unlock($red, 'wrong horse battery staple'), "doesn't open");
-    same($r['key'], Store::Unlock($red, PW)['key'], 'the same key every time');
-    rejected(fn() => Store::Load($red, 'not a key'), 'unlock it again');
-    same(['data' => ['categories' => [], 'entries' => [], 'files' => []], 'saved' => ''], Store::Load($red, str_repeat('0', 64)), 'no passwords item yet: nothing to open, whatever the key');
-    Store::PutEntry($red, $r['key'], ['title' => 'One']);
-    rejected(fn() => Store::Load($red, str_repeat('0', 64)), 'damaged, or from another vault');
+    $head = ['format' => 'xe-vault v1', 'id' => bin2hex(random_bytes(8)), 'created' => '2026-12-20T10:00:00Z',
+        'kdf' => ['alg' => 'argon2id13', 'ops' => 3, 'mem' => 134217728, 'salt' => bin2hex(random_bytes(16))],
+        'key' => ['nonce' => bin2hex(random_bytes(24)), 'box' => bin2hex(random_bytes(48))]];
+    same(null, Items::Head($red));
+    rejected(fn() => Items::PutHead($red, $head, false), 'no vault');
+    rejected(fn() => Items::PutHead($red, ['format' => 'xe-vault v1'], true), 'isn\'t a vault\'s head');
+    rejected(fn() => Items::PutHead($red, ['kdf' => ['mem' => 2 ** 31]] + $head, true), 'isn\'t a vault\'s head');
+    rejected(fn() => Items::PutHead($red, ['key' => ['nonce' => 'zz', 'box' => 'zz']] + $head, true), 'isn\'t a vault\'s head');
+    rejected(fn() => Items::PutHead($red, ['id' => 'abc'] + $head, true), 'isn\'t a vault\'s head');
+    rejected(fn() => Items::PutHead($red, 'junk', true), 'isn\'t a vault\'s head');
+    $written = Items::PutHead($red, ['extra' => 1, 'key' => ['box' => $head['key']['box'], 'nonce' => $head['key']['nonce']]] + $head, true, "README\n");
+    same($head, $written, 'checked, in xe-agent\'s order, nothing extra');
+    same($head, json_decode(file_get_contents("$red/xe-vault/vault.json"), true));
+    same("README\n", file_get_contents("$red/xe-vault/README.txt"));
+    same($head, Items::Head($red));
+    ok(str_contains(file_get_contents("$red/xe-vault/vault.json"), "\n    \"id\""), 'pretty-printed, as xe-agent writes it');
+    same($head, Vault::Head($red), 'xe-agent reads it');
+    rejected(fn() => Items::PutHead($red, $head, true), 'already');
+    // A new password: the same id and created, `changed` set.
+    $changed = ['kdf' => ['salt' => bin2hex(random_bytes(16))] + $head['kdf'], 'key' => ['nonce' => bin2hex(random_bytes(24)), 'box' => bin2hex(random_bytes(48))], 'changed' => '2026-12-21T10:00:00Z'] + $head;
+    rejected(fn() => Items::PutHead($red, ['id' => bin2hex(random_bytes(8))] + $changed, false), 'isn\'t the vault on this drive');
+    rejected(fn() => Items::PutHead($red, ['created' => '2020-01-01T00:00:00Z'] + $changed, false), 'isn\'t the vault on this drive');
+    rejected(fn() => Items::PutHead($red, ['changed' => 'yesterday'] + $changed, false), 'isn\'t a vault\'s head');
+    $w = Items::PutHead($red, $changed, false);
+    same(['format', 'id', 'created', 'kdf', 'key', 'changed'], array_keys($w));
+    same($w, Items::Head($red));
+    same("README\n", file_get_contents("$red/xe-vault/README.txt"), 'the README stays');
 });
 
-test('entries: added, cleaned, replaced, deleted; the drive shows passwords', function () {
+test('items: written as given when they have an item\'s shape, listed from their first lines, read, deleted', function () {
     [$red] = drives();
-    $key = Store::Unlock($red, PW, true)['key'];
-    rejected(fn() => Store::PutEntry($red, $key, ['title' => '  ']), 'title');
-    $r = Store::PutEntry($red, $key, ['title' => " GitHub\t", 'username' => 'me@example.com', 'password' => ' p4ss word ', 'url' => 'https://github.com', 'notes' => "line one\r\nline two", 'category' => 'nope']);
-    same(1, count($r['data']['entries']));
-    $e = $r['data']['entries'][0];
-    same($r['id'], $e['id']);
-    ok(preg_match('~^[0-9a-f]{12}$~', $e['id']) === 1);
-    same('GitHub', $e['title'], 'trimmed, control characters gone');
-    same(' p4ss word ', $e['password'], 'a password is kept as typed');
-    same("line one\nline two", $e['notes']);
-    same(null, $e['category'], 'an unknown category is none');
-    same('2026-12-20T10:00:00Z', $e['created']);
-    same('2026-12-20T10:00:00Z', $e['updated']);
-    same('2026-12-20T10:00:00Z', $r['saved']);
-    ok(is_file("$red/xe-vault/" . Store::APP . '/passwords.xev'), 'one item on the drive');
-    same(true, Store::Drives()[0]['passwords']);
-    same('Passwords', Vault::Items($red)[0]['label'], 'the clear label says nothing about the accounts');
-    ok(!str_contains((string)file_get_contents("$red/xe-vault/" . Store::APP . '/passwords.xev'), 'GitHub'), 'nothing readable on the drive');
+    $key = Vault::Create($red, PW);
+    same([], Items::All($red));
+    rejected(fn() => Items::Get($red, Items::NAME), 'no such item');
+    $text = item_text($key, Items::NAME, 'Passwords', '{"format":"xe-vault v2"}');
+    $meta = Items::Put($red, Items::NAME, $text, '');
+    same(['name' => 'passwords', 'label' => 'Passwords', 'saved' => '2026-12-20T10:00:00Z', 'bytes' => 24, 'locked' => false], $meta);
+    same($text, Items::Get($red, Items::NAME), 'byte for byte');
+    same($text, file_get_contents("$red/xe-vault/" . APP . '/passwords.xev'));
+    same([$meta], Items::All($red));
+    same('{"format":"xe-vault v2"}', Vault::Unseal($red, $key, APP, Items::NAME)['data'], 'xe-agent opens it');
+    $lock = Vault::NewItemLock('an item password');
+    Items::Put($red, 'locked', item_text($key, 'locked', 'Locked', 'secret', $lock), '');
+    Items::Put($red, 'file-abcdefabcdef', item_text($key, 'file-abcdefabcdef', 'File', str_repeat('x', 1000)), null);
+    same(['file-abcdefabcdef', 'locked', 'passwords'], array_column(Items::All($red), 'name'), 'by name');
+    same([true, 1000], [Items::All($red)[1]['locked'], Items::All($red)[0]['bytes']]);
+    same(['file-abcdefabcdef'], Items::FileItems($red));
+    // Not an item: refused, nothing written.
+    $bad = fn(string $t) => rejected(fn() => Items::Put($red, 'bad', $t, null), 'isn\'t an item');
+    $bad('hello');
+    $bad(str_replace('xe-vault item v1', 'xe-vault item v2', $text));
+    $bad(str_replace('"name":"passwords"', '"name":"bad"', $text) . 'x');
+    $bad(rtrim($text));
+    $bad(str_replace('"app":"' . APP . '"', '"app":"com.example.other"', $text));
+    $bad(str_replace('"locked":false', '"locked":false,"extra":1', $text));
+    $bad(str_replace('"bytes":24', '"bytes":25', $text));
+    $bad(str_replace('"saved":"2026-12-20T10:00:00Z"', '"saved":"today"', $text));
+    $lines = explode("\n", $text);
+    $lines[2] = base64_encode(random_bytes(12));
+    $bad(implode("\n", $lines));
+    rejected(fn() => Items::Put($red, 'passwords', str_replace('"name":"passwords"', '"name":"bad"', $text), null), 'isn\'t an item');
+    rejected(fn() => Items::Put($red, '../x', $text, null), 'name is letters');
+    rejected(fn() => Items::Put($red, 'big', $text . str_repeat('x', Items::MAX_TEXT), null), 'at most');
+    ok(!is_file("$red/xe-vault/" . APP . '/bad.xev'));
+    // Deleted.
+    Items::Delete($red, 'locked');
+    same(['file-abcdefabcdef', 'passwords'], array_column(Items::All($red), 'name'));
+    rejected(fn() => Items::Delete($red, 'locked'), 'no such item');
+    // A damaged file on the drive isn't listed and can't be read.
+    file_put_contents("$red/xe-vault/" . APP . '/passwords.xev', "junk\n");
+    same(['file-abcdefabcdef'], array_column(Items::All($red), 'name'));
+    rejected(fn() => Items::Get($red, Items::NAME), 'damaged');
+});
 
+test('two pages on one vault: a write that read an older document is refused as stale', function () {
+    [$red] = drives();
+    $key = Vault::Create($red, PW);
+    $first = item_text($key, Items::NAME, 'Passwords', '{"v":1}');
+    rejected(fn() => Items::Put($red, Items::NAME, $first, '2026-12-20T10:00:00Z'), 'changed since', Stale::class);
+    same('2026-12-20T10:00:00Z', Items::Put($red, Items::NAME, $first, '')['saved'], 'none there, as the page read');
     Clock::$now += 60;
-    $r = Store::PutEntry($red, $key, ['id' => $e['id'], 'title' => 'GitHub', 'username' => 'me@example.com', 'password' => 'new one', 'created' => '1999-01-01T00:00:00Z']);
-    same(1, count($r['data']['entries']), 'replaced, not added');
-    same('new one', $r['data']['entries'][0]['password']);
-    same('2026-12-20T10:00:00Z', $r['data']['entries'][0]['created'], 'created is kept from the old one');
-    same('2026-12-20T10:01:00Z', $r['data']['entries'][0]['updated']);
-    $r = Store::PutEntry($red, $key, ['id' => 'abcdefabcdef', 'title' => 'Mail']);
-    same(2, count($r['data']['entries']), 'an unknown id adds');
-    same('', $r['data']['entries'][1]['username']);
-    same($r['data'], Store::Load($red, $key)['data'], 'what was saved is what is read');
-    $long = Store::PutEntry($red, $key, ['title' => str_repeat('t', 200), 'password' => str_repeat('p', 2000)])['data']['entries'][2];
-    same(120, mb_strlen($long['title']));
-    same(1000, mb_strlen($long['password']));
-    $r = Store::DeleteEntry($red, $key, $e['id']);
-    same(['Mail', str_repeat('t', 120)], array_column($r['data']['entries'], 'title'));
-    rejected(fn() => Store::DeleteEntry($red, $key, $e['id']), 'no such password');
-});
-
-test('categories: made, unique by name, renamed, deleted (their passwords stay)', function () {
-    [$red] = drives();
-    $key = Store::Unlock($red, PW, true)['key'];
-    rejected(fn() => Store::PutCategory($red, $key, ['name' => '']), 'name');
-    $work = Store::PutCategory($red, $key, ['name' => ' Work '])['id'];
-    $home = Store::PutCategory($red, $key, ['name' => 'Home'])['id'];
-    rejected(fn() => Store::PutCategory($red, $key, ['name' => 'work']), 'already');
-    $r = Store::PutCategory($red, $key, ['id' => $work, 'name' => 'Office']);
-    same(['Office', 'Home'], array_column($r['data']['categories'], 'name'));
-    same($work, $r['id']);
-    rejected(fn() => Store::PutCategory($red, $key, ['id' => $home, 'name' => 'office']), 'already');
-    Store::PutCategory($red, $key, ['id' => $home, 'name' => 'Home']);
-    $a = Store::PutEntry($red, $key, ['title' => 'Jira', 'category' => $work])['id'];
-    $b = Store::PutEntry($red, $key, ['title' => 'Router', 'category' => $home])['id'];
-    $r = Store::DeleteCategory($red, $key, $work);
-    same(['Home'], array_column($r['data']['categories'], 'name'));
-    $by = array_column($r['data']['entries'], 'category', 'title');
-    same(null, $by['Jira'], 'its password stays, with no category');
-    same($home, $by['Router']);
-    rejected(fn() => Store::DeleteCategory($red, $key, $work), 'no such category');
-    same(['Home'], array_column(Store::Load($red, $key)['data']['categories'], 'name'));
-    same(2, count(Store::Load($red, $key)['data']['entries']));
-});
-
-test('the document: odd parts from the drive are dropped, another format is refused, tampering is caught', function () {
-    [$red] = drives();
-    $key = Store::Unlock($red, PW, true)['key'];
-    $r = Store::Save($red, $key, ['categories' => [['id' => 'abcdefabcdef', 'name' => 'Good'], ['id' => '../x', 'name' => 'Bad id'], ['id' => 'abcdefabcdef', 'name' => 'Twice'], 'junk', ['id' => '0123456789ab', 'name' => '']],
-        'entries' => [['id' => '0123456789ab', 'title' => 'Fine', 'category' => 'abcdefabcdef', 'extra' => 'dropped'], ['id' => '0123456789ab', 'title' => 'Same id'], ['id' => 'aaaaaaaaaaaa', 'title' => ''], 'junk', ['id' => 'bbbbbbbbbbbb', 'title' => 'Lost category', 'category' => '0123456789ab']]]);
-    same(['Good'], array_column($r['data']['categories'], 'name'));
-    same(['Fine', 'Lost category'], array_column($r['data']['entries'], 'title'));
-    same('abcdefabcdef', $r['data']['entries'][0]['category']);
-    same(null, $r['data']['entries'][1]['category']);
-    same(['id', 'title', 'username', 'password', 'url', 'notes', 'category', 'created', 'updated'], array_keys($r['data']['entries'][0]));
-    // What xe-vault 0.1 wrote (no files) still opens, and is written in today's form.
-    Vault::Seal($red, hex2bin($key), Store::APP, Store::NAME, 'Passwords', '{"format":"xe-vault passwords v1","categories":[],"entries":[{"id":"0123456789ab","title":"Old"}]}');
-    same(['Old'], array_column(Store::Load($red, $key)['data']['entries'], 'title'));
-    same([], Store::Load($red, $key)['data']['files']);
-    Store::PutEntry($red, $key, ['title' => 'New']);
-    same('xe-vault v2', json_decode(Vault::Unseal($red, hex2bin($key), Store::APP, Store::NAME)['data'], true)['format']);
-    // Something else saved under this name: not ours.
-    Vault::Seal($red, hex2bin($key), Store::APP, Store::NAME, 'Passwords', '{"format":"something else"}');
-    rejected(fn() => Store::Load($red, $key), "in a form this xe-vault reads");
-    // A changed byte in the item on the drive.
-    Store::Save($red, $key, ['categories' => [], 'entries' => [['id' => '0123456789ab', 'title' => 'Fine']]]);
-    $file = "$red/xe-vault/" . Store::APP . '/passwords.xev';
-    $lines = explode("\n", (string)file_get_contents($file));
-    $box = base64_decode($lines[3]);
-    $box[5] = chr(ord($box[5]) ^ 1);
-    $lines[3] = base64_encode($box);
-    file_put_contents($file, implode("\n", $lines));
-    rejected(fn() => Store::Load($red, $key), 'damaged');
-});
-
-test('the password changes, the key does not; two drives are two vaults', function () {
-    [$red, $blue] = drives();
-    $key = Store::Unlock($red, PW, true)['key'];
-    Store::PutEntry($red, $key, ['title' => 'On red']);
-    rejected(fn() => Store::ChangePassword($red, 'wrong horse battery staple', 'a new long password'), "doesn't open");
-    rejected(fn() => Store::ChangePassword($red, PW, 'short'), 'at least');
-    Store::ChangePassword($red, PW, 'a new long password');
-    rejected(fn() => Store::Unlock($red, PW), "doesn't open");
-    same($key, Store::Unlock($red, 'a new long password')['key'], 'the same key: the page can keep it');
-    same(['On red'], array_column(Store::Load($red, $key)['data']['entries'], 'title'));
-    $blueKey = Store::Unlock($blue, PW, true)['key'];
-    ok($blueKey !== $key);
-    same([], Store::Load($blue, $blueKey)['data']['entries']);
-    Store::PutEntry($blue, $blueKey, ['title' => 'On blue']);
-    rejected(fn() => Store::Load($blue, $key), 'damaged, or from another vault');
-    same(['On blue'], array_column(Store::Load($blue, $blueKey)['data']['entries'], 'title'));
-});
-
-test('files: items of their own under a plain label, listed in the document, renamed, read back, deleted', function () {
-    [$red] = drives();
+    $second = item_text($key, Items::NAME, 'Passwords', '{"v":2}');
+    rejected(fn() => Items::Put($red, Items::NAME, $second, ''), 'changed since', Stale::class);
+    same('2026-12-20T10:01:00Z', Items::Put($red, Items::NAME, $second, '2026-12-20T10:00:00Z')['saved']);
+    rejected(fn() => Items::Put($red, Items::NAME, $first, '2026-12-20T10:00:00Z'), 'changed since', Stale::class);
+    same($second, Items::Get($red, Items::NAME), 'the older write didn\'t go through');
+    Items::Put($red, Items::NAME, $first, null);
+    same($first, Items::Get($red, Items::NAME), 'null: written over whatever is there (a copy)');
     Clock::$now = strtotime('2026-12-20 10:00:00 UTC');
-    $key = Store::Unlock($red, PW, true)['key'];
-    $png = "\x89PNG\r\n\x1a\n" . random_bytes(300);
-    $r = Store::AddFile($red, $key, ' tax return 2025.pdf ', 'application/pdf', 'not really a pdf', 'nope');
-    same(1, count($r['data']['files']));
-    $f = $r['data']['files'][0];
-    same($r['id'], $f['id']);
-    same(['id', 'name', 'size', 'type', 'notes', 'category', 'added', 'updated'], array_keys($f));
-    same('tax return 2025.pdf', $f['name'], 'trimmed');
-    same(16, $f['size']);
-    same('application/pdf', $f['type']);
-    same(null, $f['category'], 'an unknown category is none');
-    same('2026-12-20T10:00:00Z', $f['added']);
-    $item = "$red/xe-vault/" . Store::APP . "/file-{$f['id']}.xev";
-    ok(is_file($item), 'one item per file');
-    $clear = (string)file_get_contents($item);
-    ok(!str_contains($clear, 'tax') && !str_contains($clear, 'pdf'), 'nothing of the name or the type on the drive in the clear');
-    $items = Vault::Items($red, Store::APP);
-    same(['File', 'Passwords'], array_column($items, 'label'), 'plain labels');
-    $r = Store::AddFile($red, $key, 'photo.PNG', '', $png);
-    same('image/png', $r['data']['files'][1]['type'], 'a type from the name when none is given');
-    same(308, $r['data']['files'][1]['size']);
-    $photo = $r['data']['files'][1]['id'];
-    same(2, Store::Drives()[0]['files']);
-    rejected(fn() => Store::AddFile($red, $key, '', '', 'x'), 'name');
-    rejected(fn() => Store::AddFile($red, $key, 'big.bin', '', str_repeat('x', Store::MAX_FILE + 1)), '20 MB at most');
-    same(2, count(Store::Load($red, $key)['data']['files']), 'nothing half added');
-
-    // Reading back: the bytes, with the document's line.
-    $g = Store::GetFile($red, $key, $photo);
-    same($png, $g['data']);
-    same('photo.PNG', $g['file']['name']);
-    rejected(fn() => Store::GetFile($red, $key, 'abcdefabcdef'), 'no such file');
-    rejected(fn() => Store::GetFile($red, str_repeat('0', 64), $photo), 'damaged, or from another vault');
-
-    // Written out where the person chose.
-    global $tmp;
-    $out = Store::ExportFile($red, $key, $photo, "$tmp/out-photo.png");
-    same(["$tmp/out-photo.png", 308], [$out['path'], $out['bytes']]);
-    same($png, file_get_contents("$tmp/out-photo.png"));
-    rejected(fn() => Store::ExportFile($red, $key, $photo, ''), 'where to save');
-    rejected(fn() => Store::ExportFile($red, $key, $photo, "$tmp/no/such/folder/x.png"), 'where to save');
-
-    // The line changes (name, notes, category); the bytes and size don't.
-    Clock::$now += 60;
-    $work = Store::PutCategory($red, $key, ['name' => 'Work'])['id'];
-    $r = Store::PutFile($red, $key, ['id' => $photo, 'name' => "holiday/2025\\sea.png", 'notes' => " the sea \n", 'category' => $work, 'size' => 5, 'type' => 'text/plain']);
-    $f = $r['data']['files'][1];
-    same('holiday_2025_sea.png', $f['name'], 'no slashes in a name');
-    same('the sea', $f['notes']);
-    same($work, $f['category']);
-    same([308, 'image/png'], [$f['size'], $f['type']], 'the size and type are the item\'s');
-    same('2026-12-20T10:00:00Z', $f['added']);
-    same('2026-12-20T10:01:00Z', $f['updated']);
-    same($png, Store::GetFile($red, $key, $photo)['data']);
-    rejected(fn() => Store::PutFile($red, $key, ['id' => $photo, 'name' => '  ']), 'name');
-    rejected(fn() => Store::PutFile($red, $key, ['id' => 'abcdefabcdef', 'name' => 'x']), 'no such file');
-    Store::DeleteCategory($red, $key, $work);
-    same(null, Store::Load($red, $key)['data']['files'][1]['category'], 'a deleted category leaves its files');
-
-    // Deleted: the item goes too.
-    $r = Store::DeleteFile($red, $key, $photo);
-    same(['tax return 2025.pdf'], array_column($r['data']['files'], 'name'));
-    ok(!is_file("$red/xe-vault/" . Store::APP . "/file-$photo.xev"), 'the item is gone');
-    rejected(fn() => Store::DeleteFile($red, $key, $photo), 'no such file');
-    same(1, Store::Drives()[0]['files']);
 });
 
-test('files: the document and the items on the drive are put in step', function () {
-    [$red] = drives();
-    $key = Store::Unlock($red, PW, true)['key'];
-    $a = Store::AddFile($red, $key, 'a.txt', 'text/plain', 'aaa')['id'];
-    $b = Store::AddFile($red, $key, 'b.txt', 'text/plain', 'bbb')['id'];
-    // The item of a file is gone (deleted in xe-agent's window): its line goes.
-    unlink("$red/xe-vault/" . Store::APP . "/file-$a.xev");
-    same(['b.txt'], array_column(Store::Load($red, $key)['data']['files'], 'name'));
-    // The document lost a line (a change cut short, an older xe-vault): the item is read back in under its own name.
-    Store::Save($red, $key, ['categories' => [], 'entries' => [], 'files' => []]);
-    $r = Store::Load($red, $key);
-    same(['b.txt'], array_column($r['data']['files'], 'name'));
-    same([$b, 3, 'text/plain'], [$r['data']['files'][0]['id'], $r['data']['files'][0]['size'], $r['data']['files'][0]['type']]);
-    same('bbb', Store::GetFile($red, $key, $b)['data']);
-    // An item under a file's name that isn't ours is left alone.
-    Vault::Seal($red, hex2bin($key), Store::APP, 'file-abcdefabcdef', 'File', 'no header here');
-    same(['b.txt'], array_column(Store::Load($red, $key)['data']['files'], 'name'));
-    ok(is_file("$red/xe-vault/" . Store::APP . '/file-abcdefabcdef.xev'));
-});
-
-test('a backup: copied to another drive (a new vault there, or its own), the same again, and back', function () {
-    [$red, $blue] = drives();
-    $key = Store::Unlock($red, PW, true)['key'];
-    $work = Store::PutCategory($red, $key, ['name' => 'Work'])['id'];
-    Store::PutEntry($red, $key, ['title' => 'Jira', 'password' => 'p1', 'category' => $work]);
-    Store::PutEntry($red, $key, ['title' => 'Mail', 'password' => 'p2']);
-    $photo = Store::AddFile($red, $key, 'photo.png', 'image/png', random_bytes(2000), $work)['id'];
-    $note = Store::AddFile($red, $key, 'note.txt', 'text/plain', 'remember')['id'];
-    rejected(fn() => Store::CopyTo($red, $key, $red, PW), 'same drive');
-    rejected(fn() => Store::CopyTo($red, $key, $blue, PW), 'no vault');
-    rejected(fn() => Store::CopyTo($red, $key, $blue, 'short', true), 'at least');
-    same(false, Store::Drives()[1]['vault'], 'nothing made by a refused copy');
-    $r = Store::CopyTo($red, $key, $blue, 'the blue password', true);
-    same(['passwords' => 2, 'files' => 2, 'bytes' => 2008, 'removed' => 0], array_diff_key($r, ['to' => 1]));
-    $blueKey = Store::Unlock($blue, 'the blue password')['key'];
-    ok($blueKey !== $key, 'the copy has its own key');
-    $red1 = Store::Load($red, $key)['data'];
-    $blue1 = Store::Load($blue, $blueKey)['data'];
-    same($red1, $blue1, 'the same document (ids and all)');
-    same(Store::GetFile($red, $key, $photo)['data'], Store::GetFile($blue, $blueKey, $photo)['data']);
-    same(['File', 'File', 'Passwords'], array_column(Vault::Items($blue, Store::APP), 'label'));
-    rejected(fn() => Store::Unlock($blue, PW), "doesn't open");
-
-    // Other apps' items on the copy stay; a later copy replaces xe-vault's part and removes a file that's gone.
-    Vault::Seal($blue, hex2bin($blueKey), 'com.example.other', 'thing', 'Other', 'theirs');
-    Store::DeleteFile($red, $key, $note);
-    $sea = Store::AddFile($red, $key, 'sea.jpg', 'image/jpeg', 'sea')['id'];
-    Store::PutEntry($red, $key, ['title' => 'Bank']);
-    rejected(fn() => Store::CopyTo($red, $key, $blue, 'wrong wrong wrong'), "doesn't open");
-    rejected(fn() => Store::CopyTo($red, $key, $blue, 'the blue password', true), 'already');
-    $r = Store::CopyTo($red, $key, $blue, 'the blue password');
-    same(['passwords' => 3, 'files' => 2, 'bytes' => 2003, 'removed' => 1], array_diff_key($r, ['to' => 1]));
-    same(Store::Load($red, $key)['data'], Store::Load($blue, $blueKey)['data']);
-    same(['photo.png', 'sea.jpg'], array_column(Store::Load($blue, $blueKey)['data']['files'], 'name'));
-    ok(!is_file("$blue/xe-vault/" . Store::APP . "/file-$note.xev"), 'the file gone from red is gone from blue');
-    same('theirs', Vault::Unseal($blue, hex2bin($blueKey), 'com.example.other', 'thing')['data'], 'another app\'s item stays');
-
-    // Back again: red lost something, the backup restores it.
-    Store::DeleteEntry($red, $key, Store::Load($red, $key)['data']['entries'][0]['id']);
-    Store::DeleteFile($red, $key, $sea);
-    same(2, count(Store::Load($red, $key)['data']['entries']));
-    $r = Store::CopyTo($blue, $blueKey, $red, PW);
-    same(['passwords' => 3, 'files' => 2, 'removed' => 0], array_diff_key($r, ['to' => 1, 'bytes' => 1]));
-    same(Store::Load($blue, $blueKey)['data'], Store::Load($red, $key)['data']);
-    same('sea', Store::GetFile($red, $key, $sea)['data']);
-    same($key, Store::Unlock($red, PW)['key'], 'red keeps its own key and password');
-});
-
-test('the routes on php -S: the header, unlocking, saving, the drive list', function () use ($tmp) {
+test('the routes on php -S: the header, the head, the items, stale, reading and writing files', function () use ($tmp) {
     $fake = "$tmp/http";
     mkdir("$fake/run/media/you/stick", 0700, true);
     mkdir("$fake/run/media/you/spare", 0700, true);
@@ -381,100 +228,78 @@ test('the routes on php -S: the header, unlocking, saving, the drive list', func
             $json = json_decode((string)$text, true);
             return [(int)($m[1] ?? 0), is_array($json) ? $json : ['raw' => (string)$text, 'headers' => $http_response_header]];
         };
+        $line = fn(array $line, string $bytes) => json_encode($line) . "\n" . $bytes;
         [$status, $d] = $call('GET', '/api/drives');
         same(200, $status);
         same(['spare', 'stick'], array_column($d['drives'], 'name'));
-        same(10, $d['min_password']);
         same(false, $d['desktop']);
-        same(Store::MAX_FILE, $d['max_file']);
         $spare = $d['drives'][0]['path'];
         $stick = $d['drives'][1]['path'];
-        [$status, $d] = $call('POST', '/api/unlock', ['drive' => $stick, 'password' => PW], []);
+        [$status] = $call('POST', '/api/head', ['drive' => $stick], []);
         same(403, $status, 'a POST without the header');
-        [$status, $d] = $call('POST', '/api/unlock', ['drive' => $stick, 'password' => PW, 'create' => true, 'password2' => 'other']);
-        same(422, $status);
-        same("The two passwords aren't the same.", $d['error']);
-        [$status, $d] = $call('POST', '/api/unlock', ['drive' => $stick, 'password' => PW, 'create' => true, 'password2' => PW]);
-        same(200, $status, json_encode($d));
-        $key = $d['key'];
-        same([], $d['data']['entries']);
-        [$status, $d] = $call('POST', '/api/unlock', ['drive' => $stick, 'password' => 'wrong wrong wrong']);
-        same(422, $status);
-        ok(str_contains($d['error'], "doesn't open"));
-        [$status, $d] = $call('POST', '/api/categories/save', ['drive' => $stick, 'key' => $key, 'category' => ['name' => 'Work']]);
-        same(200, $status, json_encode($d));
-        $work = $d['id'];
-        [$status, $d] = $call('POST', '/api/entries/save', ['drive' => $stick, 'key' => $key, 'entry' => ['title' => 'Jira', 'username' => 'me', 'password' => 'secret', 'category' => $work]]);
-        same(200, $status, json_encode($d));
-        same('Jira', $d['data']['entries'][0]['title']);
-        same($work, $d['data']['entries'][0]['category']);
-        [$status, $d] = $call('POST', '/api/entries/save', ['drive' => $stick, 'key' => $key, 'entry' => ['title' => '']]);
-        same(422, $status);
-        [$status, $d] = $call('POST', '/api/load', ['drive' => $stick, 'key' => $key]);
-        same(200, $status);
-        same(1, count($d['data']['entries']));
-        [$status, $d] = $call('POST', '/api/load', ['drive' => $stick, 'key' => 'bad']);
-        same(422, $status);
-        [$status, $d] = $call('POST', '/api/load', ['drive' => '/nowhere', 'key' => $key]);
+        [$status, $d] = $call('POST', '/api/head', ['drive' => $stick]);
+        same([200, null], [$status, $d['head']], 'no vault yet');
+        [$status, $d] = $call('POST', '/api/head', ['drive' => '/nowhere']);
         same(404, $status, 'a drive that is not plugged in');
-        [$status, $d] = $call('GET', '/api/drives');
-        same(true, $d['drives'][1]['passwords']);
-        // Files: in as one JSON line + the bytes (a browser), or from a path on this computer (the desktop's dialog); out as a download or to a path.
-        $bytes = "\x00\x01binary\nwith a newline\xff";
-        [$status, $d] = $call('POST', '/api/files/add', json_encode(['drive' => $stick, 'key' => $key, 'name' => 'scan.bin', 'type' => '', 'category' => $work]) . "\n" . $bytes, ["X-Xe-Vault: 1"], 'application/octet-stream');
+        // The page makes the vault: its head and the README go to the drive.
+        $scratch = "$tmp/http-scratch";
+        mkdir($scratch);
+        $key = Vault::Create($scratch, PW);
+        $head = Vault::Head($scratch);
+        [$status, $d] = $call('POST', '/api/head/put', ['drive' => $stick, 'head' => $head, 'create' => true, 'readme' => "hello\n"]);
         same(200, $status, json_encode($d));
-        same(['scan.bin', strlen($bytes), 'application/octet-stream', $work], [$d['data']['files'][0]['name'], $d['data']['files'][0]['size'], $d['data']['files'][0]['type'], $d['data']['files'][0]['category']]);
-        $scan = $d['id'];
-        file_put_contents("$tmp/from-disk.txt", 'from the disk');
-        [$status, $d] = $call('POST', '/api/files/add', ['drive' => $stick, 'key' => $key, 'path' => "$tmp/from-disk.txt"]);
+        same($head, $d['head']);
+        same("hello\n", file_get_contents("$stick/xe-vault/README.txt"));
+        same($key, Vault::Open($stick, PW), 'xe-agent opens the vault the page made');
+        [$status, $d] = $call('POST', '/api/head/put', ['drive' => $stick, 'head' => $head, 'create' => true]);
+        same(422, $status);
+        ok(str_contains($d['error'], 'already'));
+        [$status, $d] = $call('POST', '/api/head/put', ['drive' => $stick, 'head' => ['junk' => 1], 'create' => false]);
+        same(422, $status);
+        // Items: in as one JSON line + the text, out as text.
+        [$status, $d] = $call('POST', '/api/items', ['drive' => $stick]);
+        same([200, []], [$status, $d['items']]);
+        $text = item_text($key, Items::NAME, 'Passwords', '{"format":"xe-vault v2","entries":[]}');
+        [$status, $d] = $call('POST', '/api/items/put', $line(['drive' => $stick, 'name' => Items::NAME, 'was' => ''], $text), ["X-Xe-Vault: 1"], 'application/octet-stream');
         same(200, $status, json_encode($d));
-        same(['from-disk.txt', 'text/plain', null], [$d['data']['files'][1]['name'], $d['data']['files'][1]['type'], $d['data']['files'][1]['category']]);
-        $disk = $d['id'];
-        [$status, $d] = $call('POST', '/api/files/add', ['drive' => $stick, 'key' => $key, 'path' => "$tmp/nothing-here"]);
-        same(422, $status);
-        [$status, $d] = $call('POST', '/api/files/add', 'no json line' . "\n" . 'x', ["X-Xe-Vault: 1"], 'application/octet-stream');
-        same(422, $status);
-        [$status, $d] = $call('POST', '/api/files/get', ['drive' => $stick, 'key' => $key, 'id' => $scan]);
+        same(['passwords', '2026-12-20T10:00:00Z', 37], [$d['meta']['name'], $d['meta']['saved'], $d['meta']['bytes']]);
+        [$status, $d] = $call('POST', '/api/items/put', $line(['drive' => $stick, 'name' => Items::NAME, 'was' => ''], $text), ["X-Xe-Vault: 1"], 'application/octet-stream');
+        same(409, $status, 'stale: the page read none, there is one now');
+        ok(str_contains($d['error'], 'changed since'));
+        [$status, $d] = $call('POST', '/api/items/put', $line(['drive' => $stick, 'name' => Items::NAME, 'was' => '2026-12-20T10:00:00Z'], $text), ["X-Xe-Vault: 1"], 'application/octet-stream');
         same(200, $status);
-        same($bytes, $d['raw'], 'the bytes as they were');
-        ok((bool)array_filter($d['headers'], fn($l) => str_starts_with($l, 'Content-Disposition: attachment; filename="scan.bin"')), 'as an attachment: ' . json_encode($d['headers']));
-        ok((bool)array_filter($d['headers'], fn($l) => $l === 'Content-Type: application/octet-stream'));
-        [$status, $d] = $call('POST', '/api/files/get', ['drive' => $stick, 'key' => $key, 'id' => 'abcdefabcdef']);
+        [$status, $d] = $call('POST', '/api/items/put', $line(['drive' => $stick, 'name' => 'bad'], 'not an item'), ["X-Xe-Vault: 1"], 'application/octet-stream');
         same(422, $status);
-        [$status, $d] = $call('POST', '/api/files/export', ['drive' => $stick, 'key' => $key, 'id' => $disk, 'path' => "$tmp/exported.txt"]);
-        same(200, $status, json_encode($d));
-        same('from the disk', file_get_contents("$tmp/exported.txt"));
-        [$status, $d] = $call('POST', '/api/files/save', ['drive' => $stick, 'key' => $key, 'file' => ['id' => $scan, 'name' => 'scan of the deed.bin', 'notes' => 'the deed', 'category' => '']]);
-        same(200, $status, json_encode($d));
-        same(['scan of the deed.bin', 'the deed', null], [$d['data']['files'][0]['name'], $d['data']['files'][0]['notes'], $d['data']['files'][0]['category']]);
-        [$status, $d] = $call('POST', '/api/files/delete', ['drive' => $stick, 'key' => $key, 'id' => $disk]);
-        same(200, $status, json_encode($d));
-        same(['scan of the deed.bin'], array_column($d['data']['files'], 'name'));
-        // A copy onto the spare drive: a new vault there.
-        [$status, $d] = $call('POST', '/api/copy', ['drive' => $stick, 'key' => $key, 'to' => $spare, 'password' => 'the spare password', 'create' => true, 'password2' => 'other']);
+        [$status, $d] = $call('POST', '/api/items/put', 'no json line', ["X-Xe-Vault: 1"], 'application/octet-stream');
         same(422, $status);
-        same("The two passwords aren't the same.", $d['error']);
-        [$status, $d] = $call('POST', '/api/copy', ['drive' => $stick, 'key' => $key, 'to' => $spare, 'password' => 'the spare password', 'create' => true, 'password2' => 'the spare password']);
-        same(200, $status, json_encode($d));
-        same([$spare, 1, 1, strlen($bytes), 0], [$d['to'], $d['passwords'], $d['files'], $d['bytes'], $d['removed']]);
-        [$status, $d] = $call('POST', '/api/unlock', ['drive' => $spare, 'password' => 'the spare password']);
-        same(200, $status, json_encode($d));
-        same('Jira', $d['data']['entries'][0]['title']);
-        same('scan of the deed.bin', $d['data']['files'][0]['name']);
-        [$status, $d] = $call('POST', '/api/files/get', ['drive' => $spare, 'key' => $d['key'], 'id' => $scan]);
+        [$status, $d] = $call('POST', '/api/items/get', ['drive' => $stick, 'name' => Items::NAME]);
+        same(200, $status);
+        same($text, $d['raw'], 'the text as written');
+        ok((bool)array_filter($d['headers'], fn($l) => str_starts_with($l, 'Content-Type: text/plain')), json_encode($d['headers']));
+        [$status, $d] = $call('POST', '/api/items/get', ['drive' => $stick, 'name' => 'nothing']);
+        same(422, $status);
+        [$status, $d] = $call('POST', '/api/items', ['drive' => $stick]);
+        same(['passwords'], array_column($d['items'], 'name'));
+        [$status, $d] = $call('GET', '/api/drives');
+        same([true, true, '2026-12-20T10:00:00Z'], [$d['drives'][1]['vault'], $d['drives'][1]['passwords'], $d['drives'][1]['saved']]);
+        [$status, $d] = $call('POST', '/api/items/delete', ['drive' => $stick, 'name' => Items::NAME]);
+        same([200, true], [$status, $d['ok']]);
+        [$status, $d] = $call('POST', '/api/items/delete', ['drive' => $stick, 'name' => Items::NAME]);
+        same(422, $status);
+        // Files on this computer: read from the path the desktop's dialog gave, written to the path its save dialog gave.
+        $bytes = "\x00\x01binary\nwith a newline\xff";
+        file_put_contents("$tmp/from-disk.bin", $bytes);
+        [$status, $d] = $call('POST', '/api/read', ['path' => "$tmp/from-disk.bin"]);
+        same(200, $status);
         same($bytes, $d['raw']);
-        [$status, $d] = $call('POST', '/api/copy', ['drive' => $stick, 'key' => $key, 'to' => $stick, 'password' => PW]);
+        [$status, $d] = $call('POST', '/api/read', ['path' => "$tmp/nothing-here"]);
         same(422, $status);
-        [$status, $d] = $call('POST', '/api/files/delete', ['drive' => $stick, 'key' => $key, 'id' => $scan]);
-        same([], $d['data']['files']);
-        [$status, $d] = $call('POST', '/api/password', ['drive' => $stick, 'old' => PW, 'new' => 'another long password', 'new2' => 'another long password']);
+        [$status, $d] = $call('POST', '/api/write', $line(['path' => "$tmp/written.bin"], $bytes), ["X-Xe-Vault: 1"], 'application/octet-stream');
         same(200, $status, json_encode($d));
-        [$status, $d] = $call('POST', '/api/unlock', ['drive' => $stick, 'password' => 'another long password']);
-        same($key, $d['key']);
-        [$status, $d] = $call('POST', '/api/entries/delete', ['drive' => $stick, 'key' => $key, 'id' => $d['data']['entries'][0]['id']]);
-        same([], $d['data']['entries']);
-        [$status, $d] = $call('POST', '/api/categories/delete', ['drive' => $stick, 'key' => $key, 'id' => $work]);
-        same([], $d['data']['categories']);
+        same(["$tmp/written.bin", strlen($bytes)], [$d['path'], $d['bytes']]);
+        same($bytes, file_get_contents("$tmp/written.bin"));
+        [$status, $d] = $call('POST', '/api/write', $line(['path' => "$tmp/no/such/folder/x"], $bytes), ["X-Xe-Vault: 1"], 'application/octet-stream');
+        same(422, $status);
         [$status] = $call('POST', '/api/nothing', []);
         same(404, $status);
         [$status] = $call('GET', '/api/nothing');
@@ -484,8 +309,10 @@ test('the routes on php -S: the header, unlocking, saving, the drive list', func
             $ctx = stream_context_create(['http' => ['ignore_errors' => true]]);
             $page = file_get_contents("http://127.0.0.1:$port/", false, $ctx);
             ok(str_contains($page, 'data-unlock'), 'the page');
-            ok((bool)array_filter($http_response_header, fn($l) => str_starts_with($l, 'Content-Security-Policy:')), 'with a CSP');
+            $csp = array_values(array_filter($http_response_header, fn($l) => str_starts_with($l, 'Content-Security-Policy:')));
+            ok($csp && str_contains($csp[0], "'wasm-unsafe-eval'") && !str_contains($csp[0], "'unsafe-inline'"), 'a CSP that lets libsodium\'s WebAssembly run and nothing inline: ' . json_encode($csp));
             ok(str_contains((string)file_get_contents("http://127.0.0.1:$port/js/vault.js", false, $ctx), 'xe-vault'), 'the files in public/');
+            ok(str_contains((string)file_get_contents("http://127.0.0.1:$port/vendor/sodium.js", false, $ctx), 'libsodium-sumo.js'), 'libsodium, served');
         }
     }
     finally

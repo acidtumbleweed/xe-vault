@@ -19,7 +19,7 @@
     },
     "scripts": {
         "build": "phpxe build pages build --config=phpxe.json --format=php",
-        "test": "php tests/run.php"
+        "test": "php tests/run.php && node --test tests/js/*.test.mjs"
     },
     "minimum-stability": "dev",
     "prefer-stable": true
