@@ -29,7 +29,10 @@ export const store = {
 
   /** Opens the vault on a drive (or makes one there with `create`) and reads the document. Argon2id takes a moment. */
   async unlock(drive, password, create = false) {
-    await fmt.ready;
+    try { await fmt.ready; } catch (e) {
+      // The one way libsodium.js fails: its WebAssembly can't be compiled here (a webview too old for the CSP's 'wasm-unsafe-eval').
+      throw new Error(`This window can't run the vault's cryptography (WebAssembly is blocked): a newer WebKitGTK, or a browser, is needed. ${e.message}`);
+    }
     this.lock();
     await tick(); // let the page draw its "a moment" before the main thread is busy
     let key;
