@@ -75,13 +75,13 @@
             "version": "dev-main",
             "source": {
                 "type": "git",
-                "url": "git@github.com:acidtumbleweed/phpxe-desktop.git",
-                "reference": "1b98ccd59e0dcbc4ea757a09601572e089b6e3a4"
+                "url": "https://github.com/acidtumbleweed/phpxe-desktop.git",
+                "reference": "297a390f6b49d60904772c11ae5f229eb11cfa14"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/acidtumbleweed/phpxe-desktop/zipball/1b98ccd59e0dcbc4ea757a09601572e089b6e3a4",
-                "reference": "1b98ccd59e0dcbc4ea757a09601572e089b6e3a4",
+                "url": "https://api.github.com/repos/acidtumbleweed/phpxe-desktop/zipball/297a390f6b49d60904772c11ae5f229eb11cfa14",
+                "reference": "297a390f6b49d60904772c11ae5f229eb11cfa14",
                 "shasum": ""
             },
             "require": {
@@ -107,7 +107,11 @@
                 "MIT"
             ],
             "description": "PHP side of phpxe-desktop: talk to the app's windows and the OS (dialogs, notifications, clipboard, windows) from a phpxe app running as a desktop app.",
-            "time": "2026-12-19T22:32:34+00:00"
+            "support": {
+                "source": "https://github.com/acidtumbleweed/phpxe-desktop/tree/v0.5.32",
+                "issues": "https://github.com/acidtumbleweed/phpxe-desktop/issues"
+            },
+            "time": "2026-12-21T22:07:01+00:00"
         }
     ],
     "packages-dev": [],
@@ -125,5 +129,5 @@
         "ext-mbstring": "*"
     },
     "platform-dev": {},
-    "plugin-api-version": "2.11.0"
+    "plugin-api-version": "2.9.0"
 }
