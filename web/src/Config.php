@@ -26,7 +26,9 @@ final class Config
         $data = rtrim($c['data'], '/');
         if (!is_dir($data) || !is_writable($data))
             throw new \RuntimeException("The data folder $data isn't there or can't be written.");
-        $root = realpath($_SERVER['DOCUMENT_ROOT'] ?? '') ?: '';
+        // Under a web server only: in the CLI (xevault invite, in the project folder) there's no web root, and realpath('') would be the folder we're in.
+        $doc = (string)($_SERVER['DOCUMENT_ROOT'] ?? '');
+        $root = $doc === '' ? '' : (realpath($doc) ?: '');
         if ($root !== '' && str_starts_with(realpath($data) . '/', $root . '/'))
             throw new \RuntimeException('The data folder is inside the web root: move it outside (web/config.php).');
         $c['data'] = $data;

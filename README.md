@@ -86,7 +86,8 @@ phpxe-desktop run .                 # as the desktop app
 
 In [xe-developer](https://github.com/acidtumbleweed/xe-developer) the app has two buttons: **▶ Run** (the desktop
 app) and **🌐 Serve** (the web version in a preview window or your browser, from `phpxe-web.json`: PHP's own server on
-`web/public/`, set up the first time into `.phpxe-web/`, which Git ignores).
+`web/public/`, set up the first time into `.phpxe-web/`, which Git ignores), and the web admin's commands (an invite
+code, the sign-up rule, the accounts) as buttons.
 
 `XEVAULT_DRIVES=<folder>` (outside phpxe-desktop only) makes each folder in `<folder>/run/media/you/` a plugged-in
 drive, so the page can be tried without one (two folders, to try copying). In a browser the clipboard is the
@@ -120,7 +121,7 @@ file (`.github/workflows/release.yml`, `bin/release.sh`).
 | `pages/index.html`, `pages/web.html`, `components/` | The two pages (the drives' lock screen, the web's sign-in) around the one window (`vault-app.html`); phpxe templates → `build/`. |
 | `public/js/app.js`, `vault.js`, `web.js`, `public/app.css` | The window: categories, passwords, files (adding, dropping, saving a copy), the copy-to-another-drive dialog, locking by itself; the desktop's and the web's lock screens. |
 | `web/` | The web server: front controller, accounts, sessions, limits, the admin's commands, its README. |
-| `phpxe-web.json` | The web side declared for the tools (xe-developer's Serve): its docroot, front controller, environment and one-time setup. |
+| `phpxe-web.json` | The web side declared for the tools (xe-developer's Serve): its docroot, front controller, environment, one-time setup and the admin's commands. |
 | `public/vendor/` | libsodium.js (the sumo build), vendored. |
 | `tests/run.php`, `tests/web.php`, `tests/js/` | The tests: PHP (the store, the routes, the web server) and JavaScript (format, document, PHP ↔ JS). |
 | `bin/release.sh`, `bin/vendor-sodium.sh`, `.github/workflows/` | Releases, updating libsodium.js, and the pull request that follows a new phpxe. |

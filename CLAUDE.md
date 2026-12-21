@@ -39,7 +39,8 @@ no npm (Node is needed only to run the JS tests).
   `max_items`) is checked before a write. web/README.md has the Hostinger steps; keep it true. `phpxe-web.json` (the
   root) declares this web side for the tools, the way phpxe-desktop.json declares the desktop app: docroot
   web/public, entry, `env` XEVAULT_WEB_CONFIG under `{local}` = .phpxe-web/ (gitignored), `setup` = `xevault setup
-  --http --signup=open` once (`makes` the config: a local server anyone at the keyboard may make accounts on). xe-developer's 🌐 Serve reads it; phpxe-desktop never does (its manifest refuses
+  --http --signup=open` once (`makes` the config: a local server anyone at the keyboard may make accounts on),
+  `commands` = the admin's (`invite`, `accounts`, `signup …`) as buttons in xe-developer, run with that env. xe-developer's 🌐 Serve reads it; phpxe-desktop never does (its manifest refuses
   unknown keys, which is why it's a file of its own), and the desktop build excludes it.
 
 - **The vault format and crypto are xe-agent's.** `public/js/format.js` is that format in libsodium.js (Argon2id →

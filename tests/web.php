@@ -57,6 +57,19 @@ function web_item_text(string $scratch, string $key, string $name, string $data)
     return file_get_contents("$scratch/xe-vault/" . Items::APP . "/$name.xev");
 }
 
+test('the config: read from the folder it is in (the CLI in the project, the data folder under it), refused under a web root', function () use ($tmp) {
+    $was = getcwd();
+    chdir($tmp);
+    Config::Reset();
+    same("$tmp/data", Config::Get()['data'], 'the CLI, run where the data folder is: no web root to be inside of');
+    $_SERVER['DOCUMENT_ROOT'] = $tmp;
+    Config::Reset();
+    rejected(fn() => Config::Get(), 'inside the web root');
+    unset($_SERVER['DOCUMENT_ROOT']);
+    chdir($was);
+    Config::Reset();
+});
+
 test('accounts: the signup rules (invite: a code, used once; open; off), signed in with the right secret only; the kdf answer gives nothing away', function () {
     // The default rule, invite: a code for one account, whatever name the person chooses.
     same('invite', Config::Get()['signup']);

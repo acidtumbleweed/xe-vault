@@ -100,8 +100,10 @@ too (tests/web.php).
 
 Or in xe-developer: **🌐 Serve** on the app's page does the same from `phpxe-web.json` (the first time it runs
 `xevault setup --http --signup=open` into `.phpxe-web/` in this folder, which Git ignores), then shows it in a preview
-window or your browser. A `.phpxe-web/config.php` from before the signup setting existed takes invite codes:
-`XEVAULT_WEB_CONFIG=.phpxe-web/config.php php web/bin/xevault signup open` opens it (or `invite` makes a code for it).
+window or your browser. The admin's commands are buttons on that page too (**Invite code**, **Accounts**, the three
+**Sign-ups** rules), run with that config; what they print shows in xe-developer's console. In a terminal, the same
+commands take `XEVAULT_WEB_CONFIG=.phpxe-web/config.php` in front. A `.phpxe-web/config.php` from before the signup
+setting existed takes invite codes until **Sign-ups: anyone** is pressed.
 
 ## How it's put together
 
@@ -114,7 +116,7 @@ window or your browser. A `.phpxe-web/config.php` from before the signup setting
 | `web/src/Config.php`, `web/config.example.php` | The server's settings (`web/config.php` is never committed). |
 | `web/bin/xevault` | The admin's commands. |
 | `web/autoload.php` | Composer's autoloader plus the web's classes, for a checkout whose vendor/ was dumped before web/src existed. |
-| `phpxe-web.json` (at the root) | The web side as the tools see it (xe-developer's Serve): docroot, front controller, environment, the one-time setup. |
+| `phpxe-web.json` (at the root) | The web side as the tools see it (xe-developer's Serve): docroot, front controller, environment, the one-time setup, the admin's commands. |
 | `src/Items.php` | The same file store as the desktop app's, with the account's folder as its root. |
 | `public/js/web.js`, `backend-web.js` | The sign-in screen, and the page's calls to this server; everything else in `public/js` is shared with the desktop app. |
 

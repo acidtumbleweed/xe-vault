@@ -11,5 +11,12 @@
     "setup": {
         "run": ["php web/bin/xevault setup --http --signup=open --data={local}/data"],
         "makes": "{local}/config.php"
+    },
+    "commands": {
+        "Invite code": "php web/bin/xevault invite",
+        "Accounts": "php web/bin/xevault accounts",
+        "Sign-ups: anyone": "php web/bin/xevault signup open",
+        "Sign-ups: invite code": "php web/bin/xevault signup invite",
+        "Sign-ups: nobody": "php web/bin/xevault signup off"
     }
 }
