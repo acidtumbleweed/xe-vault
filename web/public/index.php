@@ -39,8 +39,28 @@ use XeVault\Web\Limits;
 use XeVault\Web\Sessions;
 use XeVault\Web\Wait;
 
-require dirname(__DIR__) . '/autoload.php';
 ini_set('display_errors', '0');
+// A PHP error is never a blank page (the hardest thing to debug): one plain sentence for the browser, the details in
+// the server's error log (the job's log under xe-developer, the host's log on a server).
+register_shutdown_function(function (): void {
+    $e = error_get_last();
+    if ($e === null || !in_array($e['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR], true))
+        return;
+    if (!headers_sent())
+    {
+        http_response_code(500);
+        header('Content-Type: text/plain; charset=utf-8');
+    }
+    echo "\nxe-vault couldn't answer: a PHP error on the server. The server's error log has the details.\n";
+});
+if (!is_file(dirname(__DIR__, 2) . '/vendor/autoload.php'))
+{
+    http_response_code(503);
+    header('Content-Type: text/plain; charset=utf-8');
+    echo "The server isn't set up: run composer install.\n";
+    exit;
+}
+require dirname(__DIR__) . '/autoload.php';
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $path = (string)parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
