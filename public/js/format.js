@@ -73,42 +73,68 @@ export function checkHead(h) {
 
 // region the vault's key
 
-function stretch(password, salt, ops, mem) {
+/**
+ * The password stretched with Argon2id: the 32 bytes that lock the vault key (the one slow step; a moment). With a
+ * head, its salt and costs are used (then openVaultWith() opens the key without stretching again). The caller zeroes it.
+ */
+export function stretch(password, salt, ops = kdf.ops, mem = kdf.mem) {
+  if (salt && !(salt instanceof Uint8Array)) { const h = checkHead(salt); return stretch(password, hex.to(h.kdf.salt), Number(h.kdf.ops), Number(h.kdf.mem)); }
+  if (password === '') throw new Error('Type the vault\'s password.');
   return sodium.crypto_pwhash(sodium.crypto_secretbox_KEYBYTES, utf8.encode(password), salt, ops, mem, sodium.crypto_pwhash_ALG_ARGON2ID13);
 }
+/** A key locked with a fresh salt and the password: {kdf, key (the box), pw (the stretched password, for loginSecret)}. */
 function wrap(key, password) {
   const salt = sodium.randombytes_buf(sodium.crypto_pwhash_SALTBYTES);
   const nonce = sodium.randombytes_buf(sodium.crypto_secretbox_NONCEBYTES);
-  const pw = stretch(password, salt, kdf.ops, kdf.mem);
+  const pw = stretch(password, salt);
   const box = sodium.crypto_secretbox_easy(key, nonce, pw);
-  sodium.memzero(pw);
-  return { kdf: { alg: 'argon2id13', ops: kdf.ops, mem: kdf.mem, salt: hex.of(salt) }, key: { nonce: hex.of(nonce), box: hex.of(box) } };
+  return { kdf: { alg: 'argon2id13', ops: kdf.ops, mem: kdf.mem, salt: hex.of(salt) }, key: { nonce: hex.of(nonce), box: hex.of(box) }, pw };
 }
 
-/** A new vault: {head (to write as vault.json, with README beside it), key}. Argon2id takes a moment. */
+/**
+ * A new vault: {head (to write as vault.json, with README beside it), key, pw}. Argon2id takes a moment. `pw` is the
+ * stretched password (for loginSecret() on the web); zero it, or ignore it.
+ */
 export function newVault(password) {
   checkPassword(password);
   const key = sodium.randombytes_buf(sodium.crypto_secretbox_KEYBYTES);
-  const head = { format: FORMAT, id: hex.of(sodium.randombytes_buf(8)), created: clock.stamp(), ...wrap(key, password) };
-  return { head, key };
+  const { pw, ...wrapped } = wrap(key, password);
+  const head = { format: FORMAT, id: hex.of(sodium.randombytes_buf(8)), created: clock.stamp(), ...wrapped };
+  return { head, key, pw };
 }
 
 /** The vault key from its head and the password, or an Error when the password doesn't open it. */
 export function openVault(head, password) {
+  const pw = stretch(password, head);
+  try { return openVaultWith(head, pw); } finally { sodium.memzero(pw); }
+}
+
+/** The vault key from its head and the stretched password (stretch(password, head)). */
+export function openVaultWith(head, pw) {
   const h = checkHead(head);
-  if (password === '') throw new Error('Type the vault\'s password.');
-  const pw = stretch(password, hex.to(h.kdf.salt), Number(h.kdf.ops), Number(h.kdf.mem));
   let key = null;
   try { key = sodium.crypto_secretbox_open_easy(hex.to(h.key.box), hex.to(h.key.nonce), pw); } catch { /* not the password */ }
-  sodium.memzero(pw);
   if (!key || key.length !== sodium.crypto_secretbox_KEYBYTES) throw new Error('That password doesn\'t open the vault.');
   return key;
 }
 
-/** The same key locked with a new password: a new head (id and created kept, `changed` set). The items stay as they are. */
+/**
+ * The same key locked with a new password: {head (id and created kept, `changed` set), pw (the new stretched
+ * password)}. The items stay as they are.
+ */
 export function rewrap(head, key, newPassword) {
   checkPassword(newPassword);
-  return { ...checkHead(head), ...wrap(key, newPassword), changed: clock.stamp() };
+  const { pw, ...wrapped } = wrap(key, newPassword);
+  return { head: { ...checkHead(head), ...wrapped, changed: clock.stamp() }, pw };
+}
+
+/**
+ * What a web server gets to check who's signing in: a secret made from the stretched password, one way, so it says
+ * nothing about the password or the key that opens the vault (the server never sees those). The server keeps a hash
+ * of it. Hex.
+ */
+export function loginSecret(pw) {
+  return hex.of(sodium.crypto_generichash(32, utf8.encode('xe-vault web sign-in v1'), pw));
 }
 
 // endregion

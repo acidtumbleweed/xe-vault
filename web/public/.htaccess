@@ -1,0 +1,12 @@
+# xe-vault on the web: everything goes to index.php (Apache and LiteSpeed). Only index.php lives in this folder; the
+# page's files come from the app's public/ through it, and the data folder is elsewhere (web/config.php).
+Options -Indexes -MultiViews
+DirectoryIndex index.php
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteRule ^ index.php [L]
+</IfModule>
+<FilesMatch "^(?!index\.php$).+">
+    Require all denied
+</FilesMatch>

@@ -59,16 +59,25 @@ password, so every xe app's things and your passwords travel together on one sti
 - **Changing the vault's password** (Settings) locks the same key with the new password: the passwords and files
   stay as they are, and so does every other xe app's item in the vault.
 
+## On the web
+
+The same vault can live on a web host and be opened from a browser on any device, your phone included: the same
+window, and the same rule that nothing leaves the browser in the clear. The password is stretched in the browser,
+the key opened there, every item encrypted there; the server keeps encrypted files and a one-way hash to recognise
+you at sign-in, and can't open a vault. Accounts are by invitation, made on the server. [web/README.md](web/README.md)
+has what the server knows and doesn't, and the steps to put it on Hostinger or any PHP host (clone outside the web
+root, `composer install --no-dev && composer build`, `php web/bin/xevault setup`, `docroot`, `invite`).
+
 What it doesn't do yet: import and export of the passwords themselves, several vaults at once, filling passwords into
-a browser, looking at a file inside the window, reaching the vault from another computer (a web version, with the
-same window and the same files on a server that can't read them, is what the window is now built for).
+a browser, looking at a file inside the window, copying between a drive and the web from inside the app (an account's
+folder on the server is a drive vault, so a copy by hand works today).
 
 ## Working on it
 
 ```bash
 composer install
 composer build                      # pages/ + components/ → build/
-composer test                       # tests/run.php (the file store, the routes) and node --test tests/js (the crypto, the document, PHP ↔ JS)
+composer test                       # tests/run.php (the file store, the routes, then tests/web.php: the web server) and node --test tests/js (the crypto, the document, PHP ↔ JS)
 mkdir -p /tmp/drives/run/media/you/stick /tmp/drives/run/media/you/spare
 XEVAULT_DRIVES=/tmp/drives PHP_CLI_SERVER_WORKERS=4 php -S 127.0.0.1:8195 -t public -d memory_limit=512M
 phpxe-desktop run .                 # as the desktop app
@@ -83,9 +92,11 @@ Check new screens in dark and light. The JavaScript tests need Node 20 or newer 
 
 The window does the crypto: `public/js/format.js` is the drive vault's format (vault.json, items) in libsodium.js,
 `document.js` the passwords document and its rules, `store.js` the vault as the page uses it (unlock, load, save,
-files, a copy to another drive), `backend.js` the few calls to PHP (drives, a vault's head, its items, the desktop's
-file dialogs' paths), `vault.js` the window. PHP (`src/Items.php`) checks that what it's handed has the shape of a
-vault's files and writes them; it never sees a password or a key. `lib/Vault.php` is a verbatim copy of xe-agent's
+files, a copy to another drive), `backend.js` the few calls to PHP on this computer (drives, a vault's head, its
+items, the desktop's file dialogs' paths) and `backend-web.js` the same calls to a web server, `app.js` the window
+once the vault is open, `vault.js` the desktop's lock screen (drives) and `web.js` the web's (sign in, join). PHP
+(`src/Items.php`) checks that what it's handed has the shape of a vault's files and writes them; it never sees a
+password or a key. `php -S 127.0.0.1:8200 web/public/index.php` serves the web version (web/README.md). `lib/Vault.php` is a verbatim copy of xe-agent's
 `src/Vault.php` (the format's PHP side, which the tests check the JavaScript against); update it by copying it again,
 never by editing it here. `public/vendor/` is libsodium.js, vendored (its README says how to update it).
 
@@ -100,9 +111,10 @@ file (`.github/workflows/release.yml`, `bin/release.sh`).
 | `src/Items.php` | The file store: a vault's head and this app's items on a drive, checked for shape, written whole; stale writes refused. |
 | `lib/Vault.php`, `lib/Clock.php` | xe-agent's drive vault (a copy) and the one bit of its clock it needs. |
 | `public/js/format.js`, `document.js` | The vault's format in libsodium.js, and the passwords document with its rules: the shared core. |
-| `public/js/store.js`, `backend.js` | The vault as the page uses it (the key in memory, every change sealed here), and the calls to PHP. |
-| `pages/index.html`, `components/layout.html` | The page's shell (phpxe templates → `build/`). |
-| `public/js/vault.js`, `public/app.css` | The window: lock screen, categories, passwords, files (adding, dropping, saving a copy), the copy-to-another-drive dialog, locking by itself. |
+| `public/js/store.js`, `backend.js`, `backend-web.js` | The vault as the page uses it (the key in memory, every change sealed here), and the calls to PHP on this computer or to a web server. |
+| `pages/index.html`, `pages/web.html`, `components/` | The two pages (the drives' lock screen, the web's sign-in) around the one window (`vault-app.html`); phpxe templates → `build/`. |
+| `public/js/app.js`, `vault.js`, `web.js`, `public/app.css` | The window: categories, passwords, files (adding, dropping, saving a copy), the copy-to-another-drive dialog, locking by itself; the desktop's and the web's lock screens. |
+| `web/` | The web server: front controller, accounts, sessions, limits, the admin's commands, its README. |
 | `public/vendor/` | libsodium.js (the sumo build), vendored. |
-| `tests/run.php`, `tests/js/` | The tests: PHP (the store, the routes) and JavaScript (format, document, PHP ↔ JS). |
+| `tests/run.php`, `tests/web.php`, `tests/js/` | The tests: PHP (the store, the routes, the web server) and JavaScript (format, document, PHP ↔ JS). |
 | `bin/release.sh`, `bin/vendor-sodium.sh`, `.github/workflows/` | Releases, updating libsodium.js, and the pull request that follows a new phpxe. |

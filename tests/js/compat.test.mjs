@@ -57,7 +57,7 @@ test('PHP opens a vault and items JavaScript made, before and after a password c
   assert.throws(() => php('open', drive, 'made in the page', 'locked', 'wrong item password'), /item password doesn't open/);
   assert.throws(() => php('open', drive, 'made in the pagf', 'plain'), /doesn't open the vault/);
   // The password changed in JavaScript: PHP opens the same items with the new one
-  writeFileSync(`${drive}/xe-vault/vault.json`, `${JSON.stringify(f.rewrap(head, key, 'changed in the page'), null, 4)}\n`);
+  writeFileSync(`${drive}/xe-vault/vault.json`, `${JSON.stringify(f.rewrap(head, key, 'changed in the page').head, null, 4)}\n`);
   r = php('open', drive, 'changed in the page', 'plain');
   assert.equal(Buffer.from(r.data, 'base64').toString(), 'hello from js ✓');
   assert.throws(() => php('open', drive, 'made in the page', 'plain'), /doesn't open the vault/);

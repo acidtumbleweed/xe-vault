@@ -1,0 +1,19 @@
+<layout title="xe-vault" script="web">
+<div class="lock" data-lock>
+    <div class="lock-card">
+        <h1 class="brand"><img src="/icon.png" alt="" width="36" height="36"> xe-vault</h1>
+        <p class="lead" data-lead>Your passwords and files, encrypted in this browser before they go anywhere. Sign in to open your vault.</p>
+        <form class="unlock" data-signin>
+            <label class="field" data-name-field>Name <input name="name" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="40" data-name></label>
+            <label class="field">Vault password <input type="password" name="password" autocomplete="current-password" spellcheck="false" data-pw></label>
+            <label class="field" data-new hidden>The same again <input type="password" name="password2" autocomplete="new-password" spellcheck="false"></label>
+            <p class="small muted" data-new hidden>Choose a password of at least 10 characters (a few words is good). It never leaves this browser: the server can't open your vault, and can't give the password back to you either, so keep it somewhere safe.</p>
+            <p class="small bad-text" data-error></p>
+            <div class="buttons"><span class="grow small muted" data-busy></span><button type="submit" class="primary" data-go>Sign in</button></div>
+        </form>
+        <p class="small muted lock-note" data-note hidden></p>
+    </div>
+</div>
+
+<vault-app />
+</layout>

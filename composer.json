@@ -15,7 +15,7 @@
         { "type": "vcs", "url": "https://github.com/acidtumbleweed/phpxe-desktop" }
     ],
     "autoload": {
-        "psr-4": { "XeVault\\": "src/", "XeAgent\\": "lib/" }
+        "psr-4": { "XeVault\\": "src/", "XeVault\\Web\\": "web/src/", "XeAgent\\": "lib/" }
     },
     "scripts": {
         "build": "phpxe build pages build --config=phpxe.json --format=php",

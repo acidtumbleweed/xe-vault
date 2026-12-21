@@ -1,0 +1,94 @@
+#!/usr/bin/env php
+<?php
+
+/*
+ * xe-vault on the web: the admin's commands, run on the server (SSH).
+ *
+ *   php web/bin/xevault setup [--data=<folder>] [--http]   writes web/config.php (a fresh pepper) and makes the data folder
+ *   php web/bin/xevault invite <name> [--days=7]            an invite link for a new account: give it to the person
+ *   php web/bin/xevault accounts                            every account, with what it holds
+ *   php web/bin/xevault remove <name> --yes                 an account and everything in it, gone
+ *   php web/bin/xevault docroot <folder>                    a stub index.php and .htaccess in a web root that point here
+ */
+
+use XeVault\Web\Accounts;
+use XeVault\Web\Config;
+
+require dirname(__DIR__, 2) . '/vendor/autoload.php';
+
+$args = array_slice($argv, 1);
+$opts = [];
+foreach ($args as $i => $a)
+    if (preg_match('~^--([a-z]+)(?:=(.*))?$~', $a, $m))
+    {
+        $opts[$m[1]] = $m[2] ?? true;
+        unset($args[$i]);
+    }
+$args = array_values($args);
+$cmd = $args[0] ?? 'help';
+$web = dirname(__DIR__);
+
+try
+{
+    switch ($cmd)
+    {
+        case 'setup':
+            $file = getenv('XEVAULT_WEB_CONFIG') ?: "$web/config.php";
+            if (is_file($file))
+                throw new RuntimeException("$file is there already; edit it, or move it away first.");
+            $home = getenv('HOME') ?: dirname($web, 2);
+            $data = rtrim((string)($opts['data'] ?? "$home/xe-vault-data"), '/');
+            if (!is_dir($data) && !@mkdir($data, 0700, true))
+                throw new RuntimeException("The data folder $data can't be made.");
+            @chmod($data, 0700);
+            file_put_contents("$data/.htaccess", "Require all denied\n");
+            $https = empty($opts['http']) ? 'true' : 'false';
+            $pepper = bin2hex(random_bytes(32));
+            $text = "<?php\n\n// xe-vault on the web (see config.example.php). Written by web/bin/xevault setup.\nreturn [\n    'data' => " . var_export($data, true)
+                . ",\n    'pepper' => '$pepper',\n    'quota' => 256 * 1024 * 1024,\n    'max_items' => 2100,\n    'session_idle' => 30,\n    'session_max' => 12,\n    'https' => $https,\n];\n";
+            file_put_contents($file, $text);
+            chmod($file, 0600);
+            echo "Written: $file\nData folder: $data (keep it outside the web root; back it up: it holds every vault, encrypted)\n";
+            echo $https === 'true' ? "HTTPS is on (the cookie is __Host- and Secure).\n" : "HTTPS is OFF: only for php -S on your own computer.\n";
+            echo "Next: php web/bin/xevault invite <name>\n";
+            break;
+        case 'invite':
+            $name = $args[1] ?? throw new InvalidArgumentException('invite <name>');
+            $days = max(1, (int)($opts['days'] ?? 7));
+            $token = Accounts::Invite($name, $days);
+            echo "Invite for $name, good for $days day(s). Send them this link (your site's address, then this path):\n\n    /join/$token\n\nThey open it, choose a password, and their vault is made in their browser.\n";
+            break;
+        case 'accounts':
+            $all = Accounts::All();
+            if (!$all)
+                echo "No accounts yet (php web/bin/xevault invite <name>).\n";
+            foreach ($all as $a)
+                printf("%-24s made %s  last sign-in %-20s  %6.1f MB in %d item(s)\n", $a['name'], substr($a['created'], 0, 10), $a['seen'] !== '' ? $a['seen'] : 'never', $a['bytes'] / 1048576, $a['items']);
+            break;
+        case 'remove':
+            $name = $args[1] ?? throw new InvalidArgumentException('remove <name> --yes');
+            if (empty($opts['yes']))
+                throw new InvalidArgumentException("This deletes $name's vault for good. Add --yes to do it.");
+            Accounts::Remove($name);
+            echo "$name is removed.\n";
+            break;
+        case 'docroot':
+            $dir = rtrim((string)($args[1] ?? ''), '/');
+            if ($dir === '' || !is_dir($dir))
+                throw new InvalidArgumentException('docroot <folder>: the web root folder (it must exist).');
+            $target = realpath("$web/public/index.php");
+            file_put_contents("$dir/index.php", "<?php\n\n// xe-vault on the web: the app lives outside this web root.\nrequire " . var_export($target, true) . ";\n");
+            copy("$web/public/.htaccess", "$dir/.htaccess");
+            echo "Written: $dir/index.php (requires $target) and $dir/.htaccess\n";
+            break;
+        default:
+            echo "xe-vault web admin:\n  setup [--data=<folder>] [--http]\n  invite <name> [--days=7]\n  accounts\n  remove <name> --yes\n  docroot <folder>\n";
+            if ($cmd !== 'help')
+                exit(1);
+    }
+}
+catch (Throwable $e)
+{
+    fwrite(STDERR, $e->getMessage() . "\n");
+    exit(1);
+}

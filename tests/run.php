@@ -21,49 +21,7 @@ Clock::$now = strtotime('2026-12-20 10:00:00 UTC');
 Vault::$ops = 1;
 Vault::$mem = 8192 * 1024;
 
-$passed = 0;
-$failed = 0;
-function test(string $name, callable $fn): void
-{
-    global $passed, $failed;
-    try
-    {
-        $fn();
-        $passed++;
-        echo "ok   $name\n";
-    }
-    catch (\Throwable $e)
-    {
-        $failed++;
-        echo "FAIL $name\n     " . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ")\n";
-    }
-}
-function ok(bool $v, string $what = ''): void
-{
-    if (!$v)
-        throw new \RuntimeException("not true: $what");
-}
-function same(mixed $want, mixed $got, string $what = ''): void
-{
-    if ($want !== $got)
-        throw new \RuntimeException("$what\n     want " . json_encode($want) . "\n     got  " . json_encode($got));
-}
-function rejected(callable $fn, string $words, ?string $class = null): void
-{
-    try
-    {
-        $fn();
-    }
-    catch (\Throwable $e)
-    {
-        if (stripos($e->getMessage(), $words) === false)
-            throw new \RuntimeException('wrong error: ' . $e->getMessage());
-        if ($class !== null && !($e instanceof $class))
-            throw new \RuntimeException('wrong kind of error: ' . get_class($e));
-        return;
-    }
-    throw new \RuntimeException("expected an error about \"$words\"");
-}
+require __DIR__ . '/lib.php';
 
 /** Two fresh fake drives, red and blue, plugged in. */
 function drives(): array
@@ -321,6 +279,9 @@ test('the routes on php -S: the header, the head, the items, stale, reading and 
         proc_close($proc);
     }
 });
+
+define('XEVAULT_TESTS_CONTINUE', true);
+require __DIR__ . '/web.php';
 
 echo "\n$passed passed, $failed failed\n";
 exit($failed ? 1 : 0);

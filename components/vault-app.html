@@ -1,0 +1,167 @@
+<!-- The unlocked window and its dialogs: the same on a drive (pages/index.html) and on the web (pages/web.html). js/app.js draws it. -->
+<div class="app" data-app hidden>
+    <aside class="side">
+        <h1 class="brand"><img src="/icon.png" alt="" width="26" height="26"> xe-vault</h1>
+        <p class="small muted drive-line" data-drive-line></p>
+        <input type="search" class="search" placeholder="Search  ( / )" aria-label="Search passwords and files" data-search autocomplete="off" spellcheck="false">
+        <nav class="cats" data-cats aria-label="Categories"></nav>
+        <div class="side-foot">
+            <button type="button" class="link" data-new-cat>＋ New category</button>
+            <button type="button" data-copy title="Copy everything xe-vault keeps here onto another drive, for a backup">⇄ Copy to another drive</button>
+            <div class="row2">
+                <button type="button" data-settings title="Settings">⚙ Settings</button>
+                <button type="button" data-lock-now title="Lock the vault (Ctrl+L)">🔒 Lock</button>
+            </div>
+            <p class="small muted" data-saved></p>
+        </div>
+    </aside>
+    <main class="main" data-main></main>
+</div>
+<input type="file" multiple hidden data-file-input aria-hidden="true" tabindex="-1">
+
+<div class="modal" data-entry-dialog hidden>
+    <form class="dialog" role="dialog" aria-modal="true" aria-labelledby="entry-title" data-entry-form autocomplete="off">
+        <header>
+            <h2 id="entry-title" data-entry-heading>New password</h2>
+            <button type="button" class="close" data-close aria-label="Close">✕</button>
+        </header>
+        <div class="dialog-body">
+            <label class="field">Title <input name="title" maxlength="120" required placeholder="The site or account it's for" spellcheck="false"></label>
+            <label class="field">Username or email <input name="username" maxlength="200" spellcheck="false" autocomplete="off"></label>
+            <div class="field">
+                <span>Password</span>
+                <div class="pw-row">
+                    <input name="password" type="password" maxlength="1000" spellcheck="false" autocomplete="new-password" data-entry-pw>
+                    <button type="button" data-toggle-pw title="Show or hide">👁</button>
+                    <button type="button" data-generate>Generate</button>
+                </div>
+                <div class="strength" data-strength hidden><span class="bar"><span data-strength-bar></span></span><span class="small" data-strength-text></span></div>
+                <div class="generator" data-generator hidden>
+                    <label class="small">Length <output data-gen-len>20</output> <input type="range" name="gen_len" min="8" max="64" value="20"></label>
+                    <label class="small"><input type="checkbox" name="gen_digits" checked> Digits</label>
+                    <label class="small"><input type="checkbox" name="gen_symbols" checked> Symbols</label>
+                    <label class="small"><input type="checkbox" name="gen_words"> Words instead</label>
+                    <button type="button" class="small" data-gen-again>Another</button>
+                </div>
+            </div>
+            <label class="field">Web address <input name="url" maxlength="1000" placeholder="https://" spellcheck="false" inputmode="url"></label>
+            <label class="field">Category <select name="category" data-entry-cats></select></label>
+            <label class="field" data-new-cat-field hidden>The new category's name <input name="new_category" maxlength="60" placeholder="Work, Banking, Family…"></label>
+            <label class="field">Notes <textarea name="notes" rows="3" maxlength="5000"></textarea></label>
+        </div>
+        <footer>
+            <button type="button" class="danger" data-entry-delete hidden>Delete</button>
+            <span class="small bad-text" data-entry-error></span>
+            <button type="button" data-close>Cancel</button>
+            <button type="submit" class="primary">Save</button>
+        </footer>
+    </form>
+</div>
+
+<div class="modal" data-cat-dialog hidden>
+    <form class="dialog narrow" role="dialog" aria-modal="true" aria-labelledby="cat-title" data-cat-form autocomplete="off">
+        <header>
+            <h2 id="cat-title" data-cat-heading>New category</h2>
+            <button type="button" class="close" data-close aria-label="Close">✕</button>
+        </header>
+        <div class="dialog-body">
+            <label class="field">Name <input name="name" maxlength="60" required placeholder="Work, Banking, Family…"></label>
+            <p class="small muted" data-cat-note hidden>Deleting a category keeps its passwords; they just have no category then.</p>
+        </div>
+        <footer>
+            <button type="button" class="danger" data-cat-delete hidden>Delete</button>
+            <span class="small bad-text" data-cat-error></span>
+            <button type="button" data-close>Cancel</button>
+            <button type="submit" class="primary">Save</button>
+        </footer>
+    </form>
+</div>
+
+<div class="modal" data-file-dialog hidden>
+    <form class="dialog" role="dialog" aria-modal="true" aria-labelledby="file-title" data-file-form autocomplete="off">
+        <header>
+            <h2 id="file-title" data-file-heading>File</h2>
+            <button type="button" class="close" data-close aria-label="Close">✕</button>
+        </header>
+        <div class="dialog-body">
+            <p class="small muted" data-file-facts></p>
+            <label class="field">Name <input name="name" maxlength="255" required spellcheck="false"></label>
+            <label class="field">Category <select name="category" data-file-cats></select></label>
+            <label class="field" data-file-new-cat-field hidden>The new category's name <input name="new_category" maxlength="60" placeholder="Work, Banking, Family…"></label>
+            <label class="field">Notes <textarea name="notes" rows="3" maxlength="2000" placeholder="What it is, where it came from…"></textarea></label>
+        </div>
+        <footer>
+            <button type="button" class="danger" data-file-delete>Delete</button>
+            <button type="button" data-file-save-copy>⤓ Save a copy</button>
+            <span class="small bad-text" data-file-error></span>
+            <button type="button" data-close>Cancel</button>
+            <button type="submit" class="primary">Save</button>
+        </footer>
+    </form>
+</div>
+
+<div class="modal" data-copy-dialog hidden>
+    <form class="dialog narrow" role="dialog" aria-modal="true" aria-labelledby="copy-title" data-copy-form autocomplete="off">
+        <header>
+            <h2 id="copy-title">Copy to another drive</h2>
+            <button type="button" class="close" data-close aria-label="Close">✕</button>
+        </header>
+        <div class="dialog-body">
+            <p class="small muted">A backup: everything xe-vault keeps on this drive is copied into the vault on another one, encrypted again with that vault's key. Copying from the backup to a drive works the same way round.</p>
+            <div class="drives" data-copy-drives></div>
+            <p class="small summary" data-copy-summary hidden></p>
+            <label class="field" data-copy-field hidden><span data-copy-pw-label>That vault's password</span> <input type="password" name="password" autocomplete="off" spellcheck="false"></label>
+            <label class="field" data-copy-new hidden>The same again <input type="password" name="password2" autocomplete="off" spellcheck="false"></label>
+            <p class="small muted" data-copy-new hidden>That drive has no vault yet, so one is made there with this password. Every xe app that uses the drive vault shares it.</p>
+        </div>
+        <footer>
+            <span class="small bad-text" data-copy-error></span>
+            <span class="small muted" data-busy></span>
+            <button type="button" data-close>Cancel</button>
+            <button type="submit" class="primary" data-copy-go disabled>Copy</button>
+        </footer>
+    </form>
+</div>
+
+<div class="modal" data-settings-dialog hidden>
+    <div class="dialog narrow" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <header>
+            <h2 id="settings-title">Settings</h2>
+            <button type="button" class="close" data-close aria-label="Close">✕</button>
+        </header>
+        <div class="dialog-body">
+            <label class="field">Lock by itself after
+                <select data-autolock>
+                    <option value="1">1 minute without using it</option>
+                    <option value="5">5 minutes without using it</option>
+                    <option value="10">10 minutes without using it</option>
+                    <option value="30">30 minutes without using it</option>
+                    <option value="0">Never (only by hand)</option>
+                </select>
+            </label>
+            <label class="field">Copied passwords leave the clipboard after
+                <select data-clipclear>
+                    <option value="15">15 seconds</option>
+                    <option value="30">30 seconds</option>
+                    <option value="60">1 minute</option>
+                    <option value="0">Never</option>
+                </select>
+            </label>
+            <form class="change-pw" data-password-form autocomplete="off">
+                <h3>Change the vault's password</h3>
+                <p class="small muted" data-drive-only>The password opens this vault for every xe app that uses the drive vault. What's in it stays as it is.</p>
+                <p class="small muted" data-web-only hidden>Your new password is stretched in this browser like the old one; the server learns neither. What's in the vault stays as it is.</p>
+                <label class="field">Password now <input type="password" name="old" autocomplete="current-password"></label>
+                <label class="field">New password <input type="password" name="new" autocomplete="new-password" data-minlength></label>
+                <label class="field">The same again <input type="password" name="new2" autocomplete="new-password"></label>
+                <div class="buttons"><span class="grow small bad-text" data-password-error></span><button type="submit">Change it</button></div>
+            </form>
+        </div>
+        <footer>
+            <span></span>
+            <button type="button" data-close>Close</button>
+        </footer>
+    </div>
+</div>
+
+<div class="toast" data-toast hidden></div>

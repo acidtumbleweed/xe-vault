@@ -28,11 +28,27 @@ test('a new vault: its head is as xe-agent writes it, and only the password open
   assert.throws(() => f.checkHead({ ...head, kdf: { ...head.kdf, mem: 2 ** 31 } }), /damaged/);
 });
 
+test('the stretched password opens the key without stretching again, and makes a sign-in secret that says nothing', () => {
+  const { head, key, pw } = f.newVault(PW);
+  assert.equal(pw.length, 32);
+  assert.deepEqual(f.stretch(PW, head), pw, 'the same from the head\'s salt and costs');
+  assert.deepEqual(f.openVaultWith(head, pw), key);
+  assert.throws(() => f.openVaultWith(head, f.stretch('correct horse batterz', head)), /doesn't open/);
+  assert.throws(() => f.stretch('', head), /Type the vault's password/);
+  const secret = f.loginSecret(pw);
+  assert.match(secret, /^[0-9a-f]{64}$/);
+  assert.equal(f.loginSecret(f.stretch(PW, head)), secret, 'the same each time');
+  assert.notEqual(f.loginSecret(f.stretch('correct horse batterz', head)), secret);
+  assert.notEqual(secret, f.hex.of(pw), 'not the stretched password itself');
+  assert.notEqual(secret, f.hex.of(key), 'not the key');
+});
+
 test('a new password keeps the key, the id and the date', () => {
   const { head, key } = f.newVault(PW);
   clock.now = () => new Date('2026-12-21T10:00:00Z');
-  const h2 = f.rewrap(head, key, 'a brand new password');
+  const { head: h2, pw } = f.rewrap(head, key, 'a brand new password');
   clock.now = () => new Date('2026-12-20T10:00:00Z');
+  assert.deepEqual(f.stretch('a brand new password', h2), pw);
   assert.equal(h2.id, head.id);
   assert.equal(h2.created, head.created);
   assert.equal(h2.changed, '2026-12-21T10:00:00Z');

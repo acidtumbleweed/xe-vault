@@ -1,0 +1,113 @@
+# xe-vault on the web
+
+The same xe-vault, reached from a browser on any device: the same window, the same encrypted vault, kept on a web host
+instead of a removable drive. Everything that matters still happens in the browser: your password is stretched there
+(Argon2id), the vault's key is opened there, every password and file is encrypted there before it's sent, and
+decrypted there after it comes back. The server keeps encrypted files, and a one-way hash to recognise you when you
+sign in. It can't open a vault, and neither can anyone who copies its disk.
+
+## What the server knows, and doesn't
+
+- **It never sees** your password, the vault's key, a password you keep, a file, a file's name, or what your
+  categories are called. The vault is in the drive vault's format: one encrypted item for all the passwords, one per
+  file, each with a plain label ("Passwords", "File"), a date and a size. Those three things, the number of files and
+  when you sign in are what the server can see.
+- **Signing in** sends a *sign-in secret*: a hash of the stretched password, made so that it says nothing about the
+  password or the key. The server keeps a keyed hash of that (the key is the server's `pepper`, in its config). So a
+  copied data folder can't be used to try passwords against the sign-ins, and a copied config can't either: both are
+  needed, and even then each guess costs an Argon2id run, the same as guessing against the vault itself.
+- **Accounts are by invitation**: the admin makes an invite link on the server; the person opens it, chooses a password
+  and their vault is made in their browser. There's no sign-up page, no email, no password reset (nothing can open a
+  vault without its password, the server included: keep the password somewhere safe).
+- **Sessions**: a cookie the page can't read (`HttpOnly`, `Secure`, `SameSite=Strict`, `__Host-`), ended by locking,
+  by 30 minutes without a request, by 12 hours whatever happens, and for every other device when the password changes.
+  A session on its own opens nothing: the key is in the page, and only while it's open.
+- **Guessing is slowed**: after five misses a name waits a minute, then two, four… up to an hour; the same per address.
+  The question "what should I stretch this name's password with?" is answered the same way for a name that isn't an
+  account (a steady made-up salt), so it doesn't say which names are.
+- **Headers**: a Content Security Policy that allows nothing inline and nothing from elsewhere (`default-src 'none'`),
+  HSTS, no framing, no referrer, `nosniff`. POSTs need a header a form on another site can't send, and the browser's
+  own word (`Sec-Fetch-Site`, `Origin`) that they come from this site.
+- **Honest limit**: the server serves the JavaScript. Whoever controls the server (or your connection, without HTTPS)
+  could serve a page that sends your password. That's the one thing a web vault can't protect you from, so run it on
+  a host you trust, over HTTPS only, and keep the desktop app for a copy on a drive.
+
+## Putting it on Hostinger (or any PHP host)
+
+You need PHP 8.2 or newer with the `sodium` and `mbstring` extensions (Hostinger's PHP 8.2–8.4 have them), SSH
+access, Composer, and HTTPS on the (sub)domain. Say the site is `vault.example.com`, whose web root Hostinger gives
+you as `~/domains/vault.example.com/public_html`.
+
+1. **Get the app, outside the web root**:
+
+   ```bash
+   cd ~
+   git clone https://github.com/acidtumbleweed/xe-vault.git
+   cd xe-vault
+   composer install --no-dev
+   composer build
+   ```
+
+   (`composer` may be `php composer.phar` on some hosts.)
+
+2. **Set it up**: a data folder outside the web root, and the config with a fresh pepper:
+
+   ```bash
+   php web/bin/xevault setup --data=$HOME/xe-vault-data
+   ```
+
+3. **Point the web root at it**: only a two-line `index.php` and an `.htaccess` go there; the page's files are served
+   through them.
+
+   ```bash
+   php web/bin/xevault docroot ~/domains/vault.example.com/public_html
+   ```
+
+4. **Check PHP's settings** for the domain in hPanel (PHP configuration): `memory_limit` 512M (a 20 MB file is sealed
+   and checked in memory), `post_max_size` and `upload_max_filesize` at least 64M. Make sure HTTPS is on (Hostinger's
+   free certificate) and "force HTTPS" too.
+
+5. **Invite yourself**:
+
+   ```bash
+   php web/bin/xevault invite jeff
+   ```
+
+   It prints a path like `/join/abc…`; open `https://vault.example.com/join/abc…` on your phone, choose the vault's
+   password, and you're in. One invite, one account; it's good for 7 days (`--days=30` for longer).
+
+6. **Updating**: `cd ~/xe-vault && git pull && composer install --no-dev && composer build`. Nothing else: the data
+   folder is untouched, the browsers pick up the new files within the hour (they're cached for one).
+
+Other commands: `php web/bin/xevault accounts` (every account, with what it holds) and
+`php web/bin/xevault remove <name> --yes`. Back up the data folder: it holds every vault, encrypted, and the
+`account.json` files; with `web/config.php` (the pepper) it's everything the server has.
+
+## Trying it on your own computer
+
+```bash
+php web/bin/xevault setup --data=/tmp/xe-vault-data --http      # --http: no HTTPS on php -S (never live)
+php -S 127.0.0.1:8200 web/public/index.php
+php web/bin/xevault invite me
+```
+
+Open `http://127.0.0.1:8200/join/…`. `XEVAULT_WEB_CONFIG=<file>` points at a config somewhere else than
+`web/config.php` (the tests use it). `composer test` runs the web's PHP tests too (tests/web.php).
+
+## How it's put together
+
+| Path | |
+|---|---|
+| `web/public/index.php` | The front controller: the page, its files from `public/`, `/api` (sign-in, then the vault's files behind the session). |
+| `web/public/.htaccess` | Everything to index.php; nothing else in the web root is served. |
+| `web/src/Accounts.php` | Invites, accounts (each a folder with its vault in the drive vault's format), the sign-in verifier, the quota. |
+| `web/src/Sessions.php`, `Limits.php` | The cookie and its files; the counters that slow guessing. |
+| `web/src/Config.php`, `web/config.example.php` | The server's settings (`web/config.php` is never committed). |
+| `web/bin/xevault` | The admin's commands. |
+| `src/Items.php` | The same file store as the desktop app's, with the account's folder as its root. |
+| `public/js/web.js`, `backend-web.js` | The sign-in screen, and the page's calls to this server; everything else in `public/js` is shared with the desktop app. |
+
+An account's folder *is* a drive vault: copied onto a removable drive as `xe-vault/`, the desktop app opens it with the
+same password (and the other way round, a drive's `xe-vault/` folder dropped into an account's folder is that
+account's vault, though the account's sign-in verifier must then be made again). A "copy to the web" button in the
+desktop app, and a copy down from it, are the next step.

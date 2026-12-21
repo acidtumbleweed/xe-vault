@@ -6,15 +6,32 @@ this computer. PHP 8.2+, phpxe templates (pages/, components/ → build/ by `com
 public/js with libsodium.js vendored in public/vendor, no database, no Composer packages beyond phpxe + phpxe-desktop,
 no npm (Node is needed only to run the JS tests).
 
-- **The page does the crypto; PHP moves files.** This is the shape the web version (the same window against a
-  server that can't read anything) is built on, so keep it: `format.js` (the vault format), `document.js` (the
-  passwords document and its rules), `store.js` (the vault as the page uses it: the key in memory, unlock/load/save,
-  files, a copy to another drive) and `backend.js` (the calls to PHP) know nothing of the window; `vault.js` is the
-  window and calls `store`. PHP (`src/Items.php`) gets vault.json and sealed items as text, checks they have the
-  shape xe-agent's Vault reads (`CheckHead`, `CheckItem`: anything else is refused) and writes them whole; it never
-  sees a password, a key, or anything inside an item, and the routes in public/index.php are files only (drives,
-  head, items, and the desktop's file-dialog paths). A new kind of operation is a document function + a store
-  method + a test in tests/js, not a PHP route.
+- **The page does the crypto; PHP moves files.** The same window runs against a drive (the desktop app) and against
+  a web server (web/), so keep the shape: `format.js` (the vault format), `document.js` (the passwords document and
+  its rules), `store.js` (the vault as the page uses it: the key in memory, unlock/enter/load/save, files, a copy to
+  another drive; `store.backend` is set by the entry module) and the backends (`backend.js`: PHP on this computer;
+  `backend-web.js`: the web server; the same functions, the `drive` argument ignored on the web) know nothing of the
+  window; `app.js` is the window once the vault is open (it exports `ui` {opened, lock, setDrives, …, onlock} and
+  `state`), `vault.js` the desktop's lock screen (drives) and `web.js` the web's (sign in, join). Sentences in app.js
+  say `where()` ("the drive" / "the server"); elements that are one side's only carry `data-drive-only` /
+  `data-web-only`. PHP (`src/Items.php`) gets vault.json and sealed items as text, checks they have the shape
+  xe-agent's Vault reads (`CheckHead`, `CheckItem`: anything else is refused) and writes them whole; it never sees a
+  password, a key, or anything inside an item. The desktop's routes (public/index.php) are files only (drives, head,
+  items, the desktop's file-dialog paths); `src/Http.php` has what both front controllers share. A new kind of
+  operation is a document function + a store method + a test in tests/js, not a PHP route.
+- **The web (web/)**: `pages/web.html` + `web.js` + `backend-web.js` + `web/public/index.php` (the page, its files
+  from public/, `/api`), `web/src/Accounts.php` (invites by the admin only: `web/bin/xevault invite`; each account a
+  folder that is a drive vault, `Items` with the account's folder as root; the sign-in verifier = keyed hash
+  (pepper) of the page's `loginSecret`, itself a one-way hash of the stretched password: the server never sees the
+  password or the key, and `Kdf()` answers a steady made-up salt for a name that isn't an account), `Sessions.php`
+  (HttpOnly Secure SameSite=Strict `__Host-` cookie, idle 30 min / 12 h, ended on lock and, for other devices, on a
+  password change), `Limits.php` (five free misses, then 1, 2, 4… 60 minutes, per name and per address; `Wait` →
+  429), `Config.php` (web/config.php, never committed; `XEVAULT_WEB_CONFIG` for tests; the data folder must be
+  outside the web root). Security headers and the stricter CSP (`default-src 'none'`) are set in the front
+  controller; POSTs need the page's header and `Sec-Fetch-Site`/`Origin` from this site. A password change goes
+  through `store.changePassword` → `putHead` with `{old, new}` secrets (`Accounts::ChangePassword` checks the old,
+  writes the head, then the verifier, and puts the head back if that fails). Quota per account (`quota`,
+  `max_items`) is checked before a write. web/README.md has the Hostinger steps; keep it true.
 
 - **The vault format and crypto are xe-agent's.** `public/js/format.js` is that format in libsodium.js (Argon2id →
   XSalsa20-Poly1305 for the key in vault.json, XChaCha20-Poly1305 with the facts line as AD for items, byte for
@@ -69,9 +86,11 @@ no npm (Node is needed only to run the JS tests).
   vaults and items, Argon2id at its cheapest; compat skips with a note when php is missing). Browser checks: README
   "Working on it" + Playwright (two fake drives; seed through `import('/js/store.js')`, the page's own instance,
   never through PHP; a drop is a dispatched `drop` event with a DataTransfer; a download is Playwright's download
-  event; a stale save is a second page on the same drive). Releases as xe-agent's: tag `v<version>` =
-  phpxe-desktop.json's version; signed with PHPXE_SIGNING_KEY, packed (bin/ and tests/ are excluded).
-- Next (planned, not built): the web version. The same page and core against a server (a `web/` backend: accounts,
-  zero-knowledge sign-in, the same `Items` store in an account's folder outside the web root, HTTPS, strict CSP,
-  rate limits), reached from a phone's browser; `backend.js` is the one module that changes, and `Items` the one
-  PHP class both share. Keep the core (format, document, store) free of anything that is a drive's or a server's.
+  event; a stale save is a second page on the same drive; the web: php -S web/public/index.php with a config made
+  by `xevault setup --http`, an invite from the CLI, joining through /join/<token>, a phone viewport too). Releases
+  as xe-agent's: tag `v<version>` = phpxe-desktop.json's version; signed with PHPXE_SIGNING_KEY, packed (bin/,
+  tests/ and web/ are excluded: the web is deployed from the repository, web/README.md).
+- Next (not built): a mobile pass on app.css (the window is usable on a phone but laid out for a desktop), a PWA
+  manifest, "Copy to the web" / "Copy from the web" in the desktop app (an account's folder is a drive vault, so
+  it's the copy dialog with a web target), and a second factor for sign-in. Keep the core (format, document, store)
+  free of anything that is a drive's or a server's.
