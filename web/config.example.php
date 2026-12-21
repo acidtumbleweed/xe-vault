@@ -8,7 +8,12 @@ return [
     // A random secret of this server's: the sign-in verifiers are keyed with it, so a copied data folder alone can't
     // be used to try passwords against the verifiers. 64 hex characters (`php -r 'echo bin2hex(random_bytes(32));'`).
     'pepper' => '',
-    // The most each account's vault may hold (bytes), and the most items (files + the passwords).
+    // Who may make an account on the sign-in page: 'invite' (an invite code from `php web/bin/xevault invite`, one
+    // account each), 'open' (anyone who finds the page: your own computer, or a server for people you trust), 'off'
+    // (nobody, until you say otherwise). `php web/bin/xevault signup <rule>` changes it.
+    'signup' => 'invite',
+    // The most accounts this server takes, the most each account's vault may hold (bytes), and the most items (files + the passwords).
+    'max_accounts' => 100,
     'quota' => 256 * 1024 * 1024,
     'max_items' => 2100,
     // A session ends after this many minutes without a request, and after this many hours whatever happens.

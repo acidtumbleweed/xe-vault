@@ -4,8 +4,10 @@
 /*
  * xe-vault on the web: the admin's commands, run on the server (SSH).
  *
- *   php web/bin/xevault setup [--data=<folder>] [--http]   writes web/config.php (a fresh pepper) and makes the data folder
- *   php web/bin/xevault invite <name> [--days=7]            an invite link for a new account: give it to the person
+ *   php web/bin/xevault setup [--data=<folder>] [--http] [--signup=open|invite|off]
+ *                                                           writes web/config.php (a fresh pepper) and makes the data folder
+ *   php web/bin/xevault signup open|invite|off              who may make an account on the sign-in page (invite: with a code)
+ *   php web/bin/xevault invite [--days=7]                   an invite code for one new account: give it to the person
  *   php web/bin/xevault accounts                            every account, with what it holds
  *   php web/bin/xevault remove <name> --yes                 an account and everything in it, gone
  *   php web/bin/xevault docroot <folder>                    a stub index.php and .htaccess in a web root that point here
@@ -27,41 +29,69 @@ foreach ($args as $i => $a)
 $args = array_values($args);
 $cmd = $args[0] ?? 'help';
 $web = dirname(__DIR__);
+$configFile = getenv('XEVAULT_WEB_CONFIG') ?: "$web/config.php";
+$rules = ['open', 'invite', 'off'];
+
+/** The config file's text for its settings, one a line, booleans as words. */
+function config_text(array $c): string
+{
+    $lines = '';
+    foreach ($c as $k => $v)
+        $lines .= '    ' . var_export($k, true) . ' => ' . (is_bool($v) ? ($v ? 'true' : 'false') : var_export($v, true)) . ",\n";
+    return "<?php\n\n// xe-vault on the web (see config.example.php). Written by web/bin/xevault.\nreturn [\n$lines];\n";
+}
 
 try
 {
     switch ($cmd)
     {
         case 'setup':
-            $file = getenv('XEVAULT_WEB_CONFIG') ?: "$web/config.php";
+            $file = $configFile;
             if (is_file($file))
                 throw new RuntimeException("$file is there already; edit it, or move it away first.");
+            $signup = (string)($opts['signup'] ?? 'invite');
+            if (!in_array($signup, $rules, true))
+                throw new InvalidArgumentException('--signup is open, invite or off.');
             $home = getenv('HOME') ?: dirname($web, 2);
             $data = rtrim((string)($opts['data'] ?? "$home/xe-vault-data"), '/');
             if (!is_dir($data) && !@mkdir($data, 0700, true))
                 throw new RuntimeException("The data folder $data can't be made.");
             @chmod($data, 0700);
             file_put_contents("$data/.htaccess", "Require all denied\n");
-            $https = empty($opts['http']) ? 'true' : 'false';
-            $pepper = bin2hex(random_bytes(32));
-            $text = "<?php\n\n// xe-vault on the web (see config.example.php). Written by web/bin/xevault setup.\nreturn [\n    'data' => " . var_export($data, true)
-                . ",\n    'pepper' => '$pepper',\n    'quota' => 256 * 1024 * 1024,\n    'max_items' => 2100,\n    'session_idle' => 30,\n    'session_max' => 12,\n    'https' => $https,\n];\n";
-            file_put_contents($file, $text);
+            $https = empty($opts['http']);
+            file_put_contents($file, config_text(['data' => $data, 'pepper' => bin2hex(random_bytes(32)), 'signup' => $signup, 'max_accounts' => 100,
+                'quota' => 256 * 1024 * 1024, 'max_items' => 2100, 'session_idle' => 30, 'session_max' => 12, 'https' => $https]));
             chmod($file, 0600);
             echo "Written: $file\nData folder: $data (keep it outside the web root; back it up: it holds every vault, encrypted)\n";
-            echo $https === 'true' ? "HTTPS is on (the cookie is __Host- and Secure).\n" : "HTTPS is OFF: only for php -S on your own computer.\n";
-            echo "Next: php web/bin/xevault invite <name>\n";
+            echo $https ? "HTTPS is on (the cookie is __Host- and Secure).\n" : "HTTPS is OFF: only for php -S on your own computer.\n";
+            echo ['open' => "Anyone who finds the page can make an account (signup: open).\n",
+                'invite' => "An account takes an invite code (signup: invite). Next: php web/bin/xevault invite\n",
+                'off' => "Nobody can make an account yet (signup: off): php web/bin/xevault signup invite, or open, when they may.\n"][$signup];
+            break;
+        case 'signup':
+            $rule = $args[1] ?? '';
+            if (!in_array($rule, $rules, true))
+                throw new InvalidArgumentException('signup open|invite|off: who may make an account on the sign-in page (invite: with a code from `invite`).');
+            $c = Config::Get();
+            unset($c['data']);
+            $c = ['data' => Config::Get()['data']] + $c;
+            $c['signup'] = $rule;
+            file_put_contents($configFile, config_text($c));
+            echo ['open' => "Anyone who finds the page can make an account now.\n", 'invite' => "An account takes an invite code now (php web/bin/xevault invite).\n",
+                'off' => "Nobody can make an account now; sign-ins go on as before.\n"][$rule];
             break;
         case 'invite':
-            $name = $args[1] ?? throw new InvalidArgumentException('invite <name>');
             $days = max(1, (int)($opts['days'] ?? 7));
-            $token = Accounts::Invite($name, $days);
-            echo "Invite for $name, good for $days day(s). Send them this link (your site's address, then this path):\n\n    /join/$token\n\nThey open it, choose a password, and their vault is made in their browser.\n";
+            $code = Accounts::Invite($days);
+            echo "An invite for one account, good for $days day(s). Give the person this code to type on the sign-in page's \"Create an account\":\n\n    $code\n\n"
+                . "or the link (your site's address, then this path), which fills it in:\n\n    /join/$code\n\nThey choose a name and a password, and their vault is made in their browser.\n";
+            if (Config::Get()['signup'] !== 'invite')
+                echo "\n(This server's signup rule is \"" . Config::Get()['signup'] . "\": " . (Config::Get()['signup'] === 'open' ? 'nobody needs a code right now' : 'nobody can make an account right now, code or not') . ". php web/bin/xevault signup invite changes that.)\n";
             break;
         case 'accounts':
             $all = Accounts::All();
             if (!$all)
-                echo "No accounts yet (php web/bin/xevault invite <name>).\n";
+                echo "No accounts yet.\n";
             foreach ($all as $a)
                 printf("%-24s made %s  last sign-in %-20s  %6.1f MB in %d item(s)\n", $a['name'], substr($a['created'], 0, 10), $a['seen'] !== '' ? $a['seen'] : 'never', $a['bytes'] / 1048576, $a['items']);
             break;
@@ -82,7 +112,7 @@ try
             echo "Written: $dir/index.php (requires $target) and $dir/.htaccess\n";
             break;
         default:
-            echo "xe-vault web admin:\n  setup [--data=<folder>] [--http]\n  invite <name> [--days=7]\n  accounts\n  remove <name> --yes\n  docroot <folder>\n";
+            echo "xe-vault web admin:\n  setup [--data=<folder>] [--http] [--signup=open|invite|off]\n  signup open|invite|off\n  invite [--days=7]\n  accounts\n  remove <name> --yes\n  docroot <folder>\n";
             if ($cmd !== 'help')
                 exit(1);
     }

@@ -20,10 +20,13 @@ no npm (Node is needed only to run the JS tests).
   items, the desktop's file-dialog paths); `src/Http.php` has what both front controllers share. A new kind of
   operation is a document function + a store method + a test in tests/js, not a PHP route.
 - **The web (web/)**: `pages/web.html` + `web.js` + `backend-web.js` + `web/public/index.php` (the page, its files
-  from public/, `/api`), `web/src/Accounts.php` (invites by the admin only: `web/bin/xevault invite`; each account a
-  folder that is a drive vault, `Items` with the account's folder as root; the sign-in verifier = keyed hash
-  (pepper) of the page's `loginSecret`, itself a one-way hash of the stretched password: the server never sees the
-  password or the key, and `Kdf()` answers a steady made-up salt for a name that isn't an account), `Sessions.php`
+  from public/, `/api`), `web/src/Accounts.php` (accounts are made on the page, "Create an account", as the config's
+  `signup` allows: `invite` (default: a code from `web/bin/xevault invite`, name-less, one account each, taken with
+  an atomic rename so two joins can't share it and given back when the join fails after it), `open`, `off`;
+  `max_accounts` bounds them; the page learns the rule from `GET /api/me`; each account a folder that is a drive
+  vault, `Items` with the account's folder as root; the sign-in verifier = keyed hash (pepper) of the page's
+  `loginSecret`, itself a one-way hash of the stretched password: the server never sees the password or the key,
+  and `Kdf()` answers a steady made-up salt for a name that isn't an account), `Sessions.php`
   (HttpOnly Secure SameSite=Strict `__Host-` cookie, idle 30 min / 12 h, ended on lock and, for other devices, on a
   password change), `Limits.php` (five free misses, then 1, 2, 4… 60 minutes, per name and per address; `Wait` →
   429), `Config.php` (web/config.php, never committed; `XEVAULT_WEB_CONFIG` for tests; the data folder must be
@@ -36,7 +39,7 @@ no npm (Node is needed only to run the JS tests).
   `max_items`) is checked before a write. web/README.md has the Hostinger steps; keep it true. `phpxe-web.json` (the
   root) declares this web side for the tools, the way phpxe-desktop.json declares the desktop app: docroot
   web/public, entry, `env` XEVAULT_WEB_CONFIG under `{local}` = .phpxe-web/ (gitignored), `setup` = `xevault setup
-  --http` once (`makes` the config). xe-developer's 🌐 Serve reads it; phpxe-desktop never does (its manifest refuses
+  --http --signup=open` once (`makes` the config: a local server anyone at the keyboard may make accounts on). xe-developer's 🌐 Serve reads it; phpxe-desktop never does (its manifest refuses
   unknown keys, which is why it's a file of its own), and the desktop build excludes it.
 
 - **The vault format and crypto are xe-agent's.** `public/js/format.js` is that format in libsodium.js (Argon2id →

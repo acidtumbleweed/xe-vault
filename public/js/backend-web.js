@@ -6,16 +6,16 @@ import { get, post, postLine, postText } from './http.js';
 
 export const backend = {
   kind: 'web',
-  /** Who's signed in, if anyone: {name} or {name: null}. */
+  /** Who's signed in, if anyone ({name}, null for nobody), and the server's rule for new accounts ({signup}: open | invite | off). */
   me: () => get('/api/me'),
-  /** An invite's name, to join with: {name}. */
-  invite: (token) => post('/api/invite', { token }),
+  /** Whether an invite code is good: {ok} (an error with the server's words when it isn't). */
+  invite: (code) => post('/api/invite', { code }),
   /** What to stretch the password with before signing in: {salt, ops, mem} (a made-up salt for a name that isn't an account). */
   kdf: (name) => post('/api/kdf', { name }),
   /** Signs in with the secret made from the stretched password (format.js loginSecret): {name}. */
   login: (name, secret) => post('/api/login', { name, secret }),
-  /** A new account from an invite: its vault's head, its sign-in secret: {name}. */
-  join: (token, head, secret) => post('/api/join', { token, head, secret }),
+  /** A new account: its name, the invite code (null when the server asks for none), its vault's head, its sign-in secret: {name}. */
+  join: (name, code, head, secret) => post('/api/join', { name, ...(code === null ? {} : { code }), head, secret }),
   logout: () => fetch('/api/logout', { method: 'POST', headers: { 'X-Xe-Vault': '1' }, keepalive: true }).catch(() => {}),
   head: async () => (await post('/api/head')).head,
   /** The same vault's head with a new password; `secrets` {old, new} are the sign-in secrets, checked and kept. */

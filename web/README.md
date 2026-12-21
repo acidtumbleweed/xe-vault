@@ -16,9 +16,11 @@ sign in. It can't open a vault, and neither can anyone who copies its disk.
   password or the key. The server keeps a keyed hash of that (the key is the server's `pepper`, in its config). So a
   copied data folder can't be used to try passwords against the sign-ins, and a copied config can't either: both are
   needed, and even then each guess costs an Argon2id run, the same as guessing against the vault itself.
-- **Accounts are by invitation**: the admin makes an invite link on the server; the person opens it, chooses a password
-  and their vault is made in their browser. There's no sign-up page, no email, no password reset (nothing can open a
-  vault without its password, the server included: keep the password somewhere safe).
+- **Accounts** are made on the sign-in page ("Create an account": a name and a password; the vault is made in the
+  browser), as the server's `signup` setting allows: `invite` (the default: an invite code from the admin,
+  `php web/bin/xevault invite`, good for one account), `open` (anyone who finds the page: your own computer, or a
+  server for people you trust) or `off` (nobody, until you say otherwise). No email, no password reset (nothing can
+  open a vault without its password, the server included: keep the password somewhere safe).
 - **Sessions**: a cookie the page can't read (`HttpOnly`, `Secure`, `SameSite=Strict`, `__Host-`), ended by locking,
   by 30 minutes without a request, by 12 hours whatever happens, and for every other device when the password changes.
   A session on its own opens nothing: the key is in the page, and only while it's open.
@@ -67,14 +69,16 @@ you as `~/domains/vault.example.com/public_html`.
    and checked in memory), `post_max_size` and `upload_max_filesize` at least 64M. Make sure HTTPS is on (Hostinger's
    free certificate) and "force HTTPS" too.
 
-5. **Invite yourself**:
+5. **Make your account**:
 
    ```bash
-   php web/bin/xevault invite jeff
+   php web/bin/xevault invite
    ```
 
-   It prints a path like `/join/abc…`; open `https://vault.example.com/join/abc…` on your phone, choose the vault's
-   password, and you're in. One invite, one account; it's good for 7 days (`--days=30` for longer).
+   It prints an invite code and a path like `/join/<code>`. Open `https://vault.example.com/join/<code>` on your
+   phone (or the page's "Create an account", and type the code), choose a name and the vault's password, and you're
+   in. One code, one account; it's good for 7 days (`--days=30` for longer). `php web/bin/xevault signup open` lets
+   anyone who finds the page make an account, `signup off` lets nobody, `signup invite` is this default.
 
 6. **Updating**: `cd ~/xe-vault && git pull && composer install --no-dev && composer build`. Nothing else: the data
    folder is untouched, the browsers pick up the new files within the hour (they're cached for one).
@@ -86,17 +90,18 @@ Other commands: `php web/bin/xevault accounts` (every account, with what it hold
 ## Trying it on your own computer
 
 ```bash
-php web/bin/xevault setup --data=/tmp/xe-vault-data --http      # --http: no HTTPS on php -S (never live)
+php web/bin/xevault setup --data=/tmp/xe-vault-data --http --signup=open   # --http: no HTTPS on php -S (never live)
 php -S 127.0.0.1:8200 web/public/index.php
-php web/bin/xevault invite me
 ```
 
-Open `http://127.0.0.1:8200/join/…`. `XEVAULT_WEB_CONFIG=<file>` points at a config somewhere else than
-`web/config.php` (the tests use it). `composer test` runs the web's PHP tests too (tests/web.php).
+Open `http://127.0.0.1:8200/` and "Create an account": with `--signup=open` it needs no code. `XEVAULT_WEB_CONFIG=<file>`
+points at a config somewhere else than `web/config.php` (the tests use it). `composer test` runs the web's PHP tests
+too (tests/web.php).
 
 Or in xe-developer: **🌐 Serve** on the app's page does the same from `phpxe-web.json` (the first time it runs
-`xevault setup --http` into `.phpxe-web/` in this folder, which Git ignores; `php web/bin/xevault invite me` with
-`XEVAULT_WEB_CONFIG=.phpxe-web/config.php` makes an invite for it), then shows it in a preview window or your browser.
+`xevault setup --http --signup=open` into `.phpxe-web/` in this folder, which Git ignores), then shows it in a preview
+window or your browser. A `.phpxe-web/config.php` from before the signup setting existed takes invite codes:
+`XEVAULT_WEB_CONFIG=.phpxe-web/config.php php web/bin/xevault signup open` opens it (or `invite` makes a code for it).
 
 ## How it's put together
 
@@ -104,7 +109,7 @@ Or in xe-developer: **🌐 Serve** on the app's page does the same from `phpxe-w
 |---|---|
 | `web/public/index.php` | The front controller: the page, its files from `public/`, `/api` (sign-in, then the vault's files behind the session). |
 | `web/public/.htaccess` | Everything to index.php; nothing else in the web root is served. |
-| `web/src/Accounts.php` | Invites, accounts (each a folder with its vault in the drive vault's format), the sign-in verifier, the quota. |
+| `web/src/Accounts.php` | Accounts (each a folder with its vault in the drive vault's format) as the signup rule allows, invite codes, the sign-in verifier, the quota. |
 | `web/src/Sessions.php`, `Limits.php` | The cookie and its files; the counters that slow guessing. |
 | `web/src/Config.php`, `web/config.example.php` | The server's settings (`web/config.php` is never committed). |
 | `web/bin/xevault` | The admin's commands. |

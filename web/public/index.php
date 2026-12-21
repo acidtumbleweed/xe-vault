@@ -8,10 +8,10 @@
  *
  *   GET  /, /join/<token>      the page (sign in, or join with an invite)
  *   GET  /js/*, /vendor/*, /app.css, /icon.png   the page's files, from public/
- *   GET  /api/me               {name} (null when not signed in)
- *   POST /api/invite           {token}                → {name}: whose invite it is
+ *   GET  /api/me               {name, signup}: who's signed in (null when nobody), and the server's rule for new accounts (open | invite | off)
+ *   POST /api/invite           {code}                 → {ok}: the code is good (a /join/<code> link, checked before the form)
  *   POST /api/kdf              {name}                 → {salt, ops, mem}: to stretch the password with (made up for a name that isn't an account)
- *   POST /api/join             {token, head, secret}  → {name}, signed in: the account, its vault's head, its sign-in verifier
+ *   POST /api/join             {name, code?, head, secret} → {name}, signed in: a new account, its vault's head, its sign-in verifier
  *   POST /api/login            {name, secret}         → {name}, signed in
  *   POST /api/logout           → {ok}
  *   signed in:
@@ -113,7 +113,7 @@ if ($method === 'GET')
     if ($path === '/api/me')
     {
         $id = Sessions::Current();
-        Http::JsonOut(['name' => $id === null ? null : (Accounts::ById($id)['name'] ?? null)]);
+        Http::JsonOut(['name' => $id === null ? null : (Accounts::ById($id)['name'] ?? null), 'signup' => $config['signup']]);
     }
     if ($path !== '/' && !preg_match('~^/join/[A-Za-z0-9_-]{16,64}/?$~', $path))
         Http::JsonOut(['error' => 'No such thing.'], 404);
@@ -153,14 +153,15 @@ try
     {
         case '/api/invite':
             Limits::Check("ip:$ip", 20);
-            try { Http::JsonOut(['name' => Accounts::InviteOf((string)($b['token'] ?? ''))['name']]); }
+            try { Accounts::InviteOf((string)($b['code'] ?? '')); }
             catch (\InvalidArgumentException $e) { Limits::Fail("ip:$ip", 20); throw $e; }
+            Http::JsonOut(['ok' => true]);
         case '/api/kdf':
             Limits::Check("ip:$ip", 20);
             Http::JsonOut(Accounts::Kdf($name));
         case '/api/join':
             Limits::Check("ip:$ip", 20);
-            try { $a = Accounts::Join((string)($b['token'] ?? ''), $b['head'] ?? null, (string)($b['secret'] ?? '')); }
+            try { $a = Accounts::Join($name, isset($b['code']) ? (string)$b['code'] : null, $b['head'] ?? null, (string)($b['secret'] ?? '')); }
             catch (\InvalidArgumentException $e) { Limits::Fail("ip:$ip", 20); throw $e; }
             Sessions::Start($a['id']);
             Http::JsonOut(['name' => $a['name']]);

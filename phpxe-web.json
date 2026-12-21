@@ -9,7 +9,7 @@
     },
     "env": { "XEVAULT_WEB_CONFIG": "{local}/config.php" },
     "setup": {
-        "run": ["php web/bin/xevault setup --http --data={local}/data"],
+        "run": ["php web/bin/xevault setup --http --signup=open --data={local}/data"],
         "makes": "{local}/config.php"
     }
 }

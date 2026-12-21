@@ -1,10 +1,10 @@
 <?php
 
 /*
- * xe-vault on the web: php tests/web.php (tests/run.php runs it too). Accounts, sessions and limits on a temp data
- * folder, then the routes on php -S: an invite, joining with a head the page would make, signing in (and failing,
- * and being slowed), the items behind the session, stale writes, the quota, a password change that ends other
- * sessions, signing out, the headers.
+ * xe-vault on the web: php tests/web.php (tests/run.php runs it too). Accounts (the signup rules: invite, open, off),
+ * sessions and limits on a temp data folder, then the routes on php -S: an invite, joining with a head the page would
+ * make, signing in (and failing, and being slowed), the items behind the session, stale writes, the quota, a password
+ * change that ends other sessions, signing out, the headers.
  */
 
 use XeAgent\Clock;
@@ -26,9 +26,16 @@ Clock::$now = strtotime('2026-12-20 10:00:00 UTC');
 Vault::$ops = 1;
 Vault::$mem = 8192 * 1024;
 $pepper = bin2hex(random_bytes(32));
-file_put_contents("$tmp/config.php", "<?php return ['data' => '$tmp/data', 'pepper' => '$pepper', 'quota' => 200000, 'max_items' => 4, 'session_idle' => 30, 'session_max' => 12, 'https' => false];");
+/** This test's config, with $over on top of it, in place (Config forgets what it read). */
+function web_config(array $over = []): void
+{
+    global $tmp, $pepper;
+    $c = $over + ['data' => "$tmp/data", 'pepper' => $pepper, 'quota' => 200000, 'max_items' => 4, 'session_idle' => 30, 'session_max' => 12, 'https' => false];
+    file_put_contents("$tmp/config.php", '<?php return ' . var_export($c, true) . ';');
+    Config::Reset();
+}
+web_config();
 putenv("XEVAULT_WEB_CONFIG=$tmp/config.php");
-Config::Reset();
 defined('PW') || define('PW', 'correct horse battery staple');
 
 /** A vault's head and key, as the page makes them (here: xe-agent's PHP on a scratch folder), and the sign-in secret for the password. */
@@ -50,27 +57,56 @@ function web_item_text(string $scratch, string $key, string $name, string $data)
     return file_get_contents("$scratch/xe-vault/" . Items::APP . "/$name.xev");
 }
 
-test('accounts: an invite, joined once, signed in with the right secret only; the kdf answer gives nothing away', function () {
-    rejected(fn() => Accounts::Invite('x'), 'A name is');
-    rejected(fn() => Accounts::Invite('Bad Name!'), 'A name is');
-    $token = Accounts::Invite('Ann');
-    ok(preg_match('~^[A-Za-z0-9_-]{32}$~', $token) === 1, $token);
-    same('ann', Accounts::InviteOf($token)['name'], 'lower-cased');
-    rejected(fn() => Accounts::InviteOf('made-up-token-made-up'), 'isn\'t one of this server\'s');
+test('accounts: the signup rules (invite: a code, used once; open; off), signed in with the right secret only; the kdf answer gives nothing away', function () {
+    // The default rule, invite: a code for one account, whatever name the person chooses.
+    same('invite', Config::Get()['signup']);
+    $code = Accounts::Invite();
+    ok(preg_match('~^[A-Za-z0-9_-]{16}$~', $code) === 1, $code);
+    same(['expires'], array_keys(Accounts::InviteOf($code)));
+    same(['expires'], array_keys(Accounts::InviteOf(" $code ")), 'spaces around it are fine');
+    rejected(fn() => Accounts::InviteOf('made-up-code-made-up'), 'isn\'t one of this server\'s');
+    rejected(fn() => Accounts::InviteOf('short'), 'isn\'t an invite code');
     [$head, $key, $secret] = vault_for(PW);
-    rejected(fn() => Accounts::Join($token, ['junk' => 1], $secret), 'isn\'t a vault\'s head');
-    rejected(fn() => Accounts::Join($token, $head, 'nothex'), 'isn\'t one');
-    $a = Accounts::Join($token, $head, $secret);
+    rejected(fn() => Accounts::Join('x', $code, $head, $secret), 'A name is');
+    rejected(fn() => Accounts::Join('Bad Name!', $code, $head, $secret), 'A name is');
+    rejected(fn() => Accounts::Join('Ann', null, $head, $secret), 'invite code is needed');
+    rejected(fn() => Accounts::Join('Ann', '', $head, $secret), 'invite code is needed');
+    rejected(fn() => Accounts::Join('Ann', 'made-up-code-made-up', $head, $secret), 'isn\'t one of this server\'s');
+    rejected(fn() => Accounts::Join('Ann', $code, ['junk' => 1], $secret), 'isn\'t a vault\'s head');
+    rejected(fn() => Accounts::Join('Ann', $code, $head, 'nothex'), 'isn\'t one');
+    same(['expires'], array_keys(Accounts::InviteOf($code)), 'a join that failed gave the code back');
+    $a = Accounts::Join('Ann', $code, $head, $secret);
     same(['id', 'name', 'created', 'verifier'], array_keys($a));
-    same('ann', $a['name']);
+    same('ann', $a['name'], 'lower-cased');
     ok($a['verifier'] !== $secret, 'the verifier isn\'t the secret itself');
     same($head, Vault::Head(Accounts::Root($a['id'])), 'the vault\'s head, as given');
     ok(is_file(Accounts::Root($a['id']) . '/xe-vault/README.txt'));
-    rejected(fn() => Accounts::Join($token, $head, $secret), 'used already');
-    rejected(fn() => Accounts::InviteOf($token), 'used already');
-    rejected(fn() => Accounts::Invite('ann'), 'already');
+    rejected(fn() => Accounts::Join('bob', $code, $head, $secret), 'used already');
+    rejected(fn() => Accounts::InviteOf($code), 'used already');
+    $code2 = Accounts::Invite();
+    rejected(fn() => Accounts::Join('ann', $code2, $head, $secret), 'taken');
+    same(['expires'], array_keys(Accounts::InviteOf($code2)), 'the code is still good after a taken name');
+    same([], glob(Config::Dir('invites') . '/*.taken-*'), 'nothing half-taken left behind');
     same($a['id'], Accounts::ByName('Ann')['id']);
     same(null, Accounts::ByName('bob'));
+    // Open: no code needed; one given must still be real, and is used up.
+    web_config(['signup' => 'open']);
+    same('carol', Accounts::Join('Carol', null, $head, $secret)['name']);
+    rejected(fn() => Accounts::Join('dave', 'made-up-code-made-up', $head, $secret), 'isn\'t one of this server\'s');
+    same('dave', Accounts::Join('dave', $code2, $head, $secret)['name']);
+    rejected(fn() => Accounts::InviteOf($code2), 'used already');
+    // Off: nobody, code or not. And the room for accounts.
+    web_config(['signup' => 'off']);
+    $code3 = Accounts::Invite();
+    rejected(fn() => Accounts::Join('erin', $code3, $head, $secret), 'isn\'t taking new accounts');
+    rejected(fn() => Accounts::Join('erin', null, $head, $secret), 'isn\'t taking new accounts');
+    web_config(['signup' => 'open', 'max_accounts' => 3]);
+    rejected(fn() => Accounts::Join('erin', null, $head, $secret), 'as many accounts as it takes');
+    web_config(['signup' => 'bogus']);
+    rejected(fn() => Config::Get(), 'open, invite or off');
+    web_config();
+    Accounts::Remove('carol');
+    Accounts::Remove('dave');
     // Signing in.
     same('ann', Accounts::Login('ann', $secret)['name']);
     same('2026-12-20T10:00:00Z', Accounts::ByName('ann')['seen']);
@@ -85,9 +121,10 @@ test('accounts: an invite, joined once, signed in with the right secret only; th
     same($fake, Accounts::Kdf('BOB'));
     ok($fake['salt'] !== Accounts::Kdf('carol')['salt']);
     // An expired invite.
-    $old = Accounts::Invite('late', 1);
+    $old = Accounts::Invite(1);
     Clock::$now += 2 * 86400;
     rejected(fn() => Accounts::InviteOf($old), 'expired');
+    rejected(fn() => Accounts::Join('late', $old, $head, $secret), 'expired');
     Clock::$now -= 2 * 86400;
     // The list, and removal.
     same(['ann'], array_column(Accounts::All(), 'name'));
@@ -171,7 +208,7 @@ test('the web routes on php -S: join, sign in, the vault behind the session, the
         [$status] = $call('GET', '/index.php', null, []);
         same(404, $status);
         [$status, $d] = $call('GET', '/api/me', null, []);
-        same([200, null], [$status, $d['name']]);
+        same([200, null, 'invite'], [$status, $d['name'], $d['signup']]);
         // Not from the page: no header, another origin, another site.
         [$status] = $call('POST', '/api/kdf', ['name' => 'x'], []);
         same(403, $status, 'no header');
@@ -187,13 +224,15 @@ test('the web routes on php -S: join, sign in, the vault behind the session, the
         [$status] = $call('POST', '/api/items/put', $line(['name' => 'passwords', 'was' => ''], 'x'), ['X-Xe-Vault: 1'], 'application/octet-stream');
         same(401, $status);
         // An invite, and joining with the head the page made.
-        $token = Accounts::Invite('jeff');
-        [$status, $d] = $call('POST', '/api/invite', ['token' => $token]);
-        same([200, 'jeff'], [$status, $d['name']]);
-        [$status, $d] = $call('POST', '/api/invite', ['token' => 'nothing-like-an-invite-x']);
+        $code = Accounts::Invite();
+        [$status, $d] = $call('POST', '/api/invite', ['code' => $code]);
+        same([200, true], [$status, $d['ok']]);
+        [$status, $d] = $call('POST', '/api/invite', ['code' => 'nothing-like-an-invite-x']);
         same(422, $status);
         [$head, $key, $secret, $scratch] = vault_for(PW);
-        [$status, $d] = $call('POST', '/api/join', ['token' => $token, 'head' => $head, 'secret' => $secret]);
+        [$status, $d] = $call('POST', '/api/join', ['name' => 'jeff', 'head' => $head, 'secret' => $secret]);
+        same([422, 'An invite code is needed to make an account on this server.'], [$status, $d['error']]);
+        [$status, $d] = $call('POST', '/api/join', ['name' => 'jeff', 'code' => $code, 'head' => $head, 'secret' => $secret]);
         same([200, 'jeff'], [$status, $d['name']], json_encode($d));
         ok(isset($jars['a']['xv']) && strlen($jars['a']['xv']) === 64, 'a session cookie: ' . json_encode($jars['a']));
         [$status, $d] = $call('GET', '/api/me');

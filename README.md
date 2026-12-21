@@ -64,9 +64,10 @@ password, so every xe app's things and your passwords travel together on one sti
 The same vault can live on a web host and be opened from a browser on any device, your phone included: the same
 window, and the same rule that nothing leaves the browser in the clear. The password is stretched in the browser,
 the key opened there, every item encrypted there; the server keeps encrypted files and a one-way hash to recognise
-you at sign-in, and can't open a vault. Accounts are by invitation, made on the server. [web/README.md](web/README.md)
-has what the server knows and doesn't, and the steps to put it on Hostinger or any PHP host (clone outside the web
-root, `composer install --no-dev && composer build`, `php web/bin/xevault setup`, `docroot`, `invite`).
+you at sign-in, and can't open a vault. Accounts are made on the sign-in page, with an invite code from the server's
+admin unless the server is set open. [web/README.md](web/README.md) has what the server knows and doesn't, and the
+steps to put it on Hostinger or any PHP host (clone outside the web root, `composer install --no-dev && composer
+build`, `php web/bin/xevault setup`, `docroot`, `invite`).
 
 What it doesn't do yet: import and export of the passwords themselves, several vaults at once, filling passwords into
 a browser, looking at a file inside the window, copying between a drive and the web from inside the app (an account's

@@ -8,7 +8,8 @@ use XeVault\Items;
 
 /**
  * Accounts: each one a folder holding its vault in the drive vault's format (`Items` reads and writes it with the
- * account's folder as the root), made from an invite the server's admin issued (web/bin/xevault invite). What the
+ * account's folder as the root), made from the page ("Create an account") as the config's `signup` allows: `invite`
+ * (a code the admin issued, web/bin/xevault invite, one account each), `open` (anyone), `off` (nobody). What the
  * server keeps of a sign-in is a verifier: a keyed hash (the server's pepper) of the sign-in secret the page makes
  * one way from the stretched password (format.js loginSecret). Neither the password nor the vault's key ever reaches
  * the server, so the server can't open a vault, and neither can someone who copies the data folder.
@@ -16,7 +17,7 @@ use XeVault\Items;
  *   <data>/accounts/<id>/account.json         {id, name, created, verifier, changed?, seen?}
  *   <data>/accounts/<id>/xe-vault/            vault.json, README.txt, com.acidtumbleweed.xevault/*.xev (Items)
  *   <data>/names/<name>                       the account's id (a name is taken once)
- *   <data>/invites/<hash of the token>.json   {name, expires}
+ *   <data>/invites/<hash of the code>.json    {expires}
  */
 final class Accounts
 {
@@ -68,69 +69,87 @@ final class Accounts
 
     // region invites
 
-    /** An invite for a name nobody has: the token for the link /join/<token>, good for $days. */
-    public static function Invite(string $name, int $days = 7): string
+    /** An invite: a code for one new account (typed on the page, or in the link /join/<code>), good for $days. */
+    public static function Invite(int $days = 7): string
     {
-        $name = self::CheckName($name);
-        if (self::ByName($name) !== null)
-            throw new \InvalidArgumentException("There's an account called $name already.");
-        $token = rtrim(strtr(base64_encode(random_bytes(24)), '+/', '-_'), '=');
-        self::Write(Config::Dir('invites') . '/' . self::TokenHash($token) . '.json',
-            json_encode(['name' => $name, 'expires' => Clock::Now() + max(1, $days) * 86400]));
-        return $token;
+        $code = rtrim(strtr(base64_encode(random_bytes(12)), '+/', '-_'), '=');
+        self::Write(self::InviteFile($code), json_encode(['expires' => Clock::Now() + max(1, $days) * 86400]));
+        return $code;
     }
 
-    /** The invite a token names: {name, expires}; throws when there's none (used, expired, made up). */
-    public static function InviteOf(string $token): array
+    /** The invite a code names: {expires}; throws when there's none (used, expired, made up). */
+    public static function InviteOf(string $code): array
     {
-        if (!preg_match('~^[A-Za-z0-9_-]{16,64}$~', $token))
-            throw new \InvalidArgumentException('That isn\'t an invite link.');
-        $i = json_decode((string)@file_get_contents(Config::Dir('invites') . '/' . self::TokenHash($token) . '.json'), true);
-        if (!is_array($i) || !is_string($i['name'] ?? null))
+        if (!preg_match('~^[A-Za-z0-9_-]{16,64}$~', trim($code)))
+            throw new \InvalidArgumentException('That isn\'t an invite code.');
+        $i = json_decode((string)@file_get_contents(self::InviteFile(trim($code))), true);
+        if (!is_array($i) || !is_int($i['expires'] ?? null))
             throw new \InvalidArgumentException('That invite isn\'t one of this server\'s, or it was used already.');
-        if ((int)$i['expires'] < Clock::Now())
+        if ($i['expires'] < Clock::Now())
             throw new \InvalidArgumentException('That invite has expired: ask for a new one.');
-        if (self::ByName($i['name']) !== null)
-            throw new \InvalidArgumentException('That invite was used already.');
         return $i;
     }
 
-    private static function TokenHash(string $token): string
+    private static function InviteFile(string $code): string
     {
-        return bin2hex(sodium_crypto_generichash($token, hex2bin(Config::Get()['pepper']), 16));
+        return Config::Dir('invites') . '/' . bin2hex(sodium_crypto_generichash($code, hex2bin(Config::Get()['pepper']), 16)) . '.json';
     }
 
     /**
-     * A new account from an invite: its folder, its vault's head (the page made it) with a README, its verifier. The
-     * name is taken with an exclusive create, so two joins with one invite can't both win.
+     * A new account from the page: the name chosen, a code when the server's `signup` is `invite` (one given is checked
+     * and used up whatever the rule), its vault's head (the page made it) with a README, its verifier. The name is taken
+     * with an exclusive create and the code with a rename, so two joins can't share either; a join that fails after that
+     * gives both back.
      */
-    public static function Join(string $token, mixed $head, string $secret): array
+    public static function Join(string $name, ?string $code, mixed $head, string $secret): array
     {
-        $i = self::InviteOf($token);
+        $c = Config::Get();
+        $name = self::CheckName($name);
+        if ($c['signup'] === 'off')
+            throw new \RuntimeException('This server isn\'t taking new accounts.');
+        $code = $code === null ? '' : trim($code);
+        if ($code === '' && $c['signup'] === 'invite')
+            throw new \InvalidArgumentException('An invite code is needed to make an account on this server.');
+        if ($code !== '')
+            self::InviteOf($code);
+        if (self::ByName($name) !== null)
+            throw new \InvalidArgumentException("The name $name is taken: choose another.");
+        if (count(glob(Config::Dir('names') . '/*') ?: []) >= (int)$c['max_accounts'])
+            throw new \RuntimeException('This server has as many accounts as it takes.');
         $verifier = self::Verifier($secret);
         $h = Items::CheckHead($head);
         $id = bin2hex(random_bytes(8));
         $root = self::Root($id);
-        $nameFile = Config::Dir('names') . "/{$i['name']}";
+        $nameFile = Config::Dir('names') . "/$name";
+        $taken = $code === '' ? null : self::InviteFile($code) . ".taken-$id";
+        if ($taken !== null && !@rename(self::InviteFile($code), $taken))
+            throw new \InvalidArgumentException('That invite was used already.');
         $fh = @fopen($nameFile, 'x');
         if ($fh === false)
-            throw new \InvalidArgumentException('That invite was used already.');
+        {
+            if ($taken !== null)
+                @rename($taken, self::InviteFile($code));
+            throw new \InvalidArgumentException("The name $name is taken: choose another.");
+        }
         try
         {
             fwrite($fh, $id);
             fclose($fh);
             @mkdir($root, 0700, true);
             Items::PutHead($root, $h, true, self::README);
-            $a = ['id' => $id, 'name' => $i['name'], 'created' => gmdate('Y-m-d\TH:i:s\Z', Clock::Now()), 'verifier' => $verifier];
+            $a = ['id' => $id, 'name' => $name, 'created' => gmdate('Y-m-d\TH:i:s\Z', Clock::Now()), 'verifier' => $verifier];
             self::Write("$root/account.json", json_encode($a, JSON_PRETTY_PRINT) . "\n");
         }
         catch (\Throwable $e)
         {
             @unlink($nameFile);
             exec('rm -rf ' . escapeshellarg($root));
+            if ($taken !== null)
+                @rename($taken, self::InviteFile($code));
             throw $e;
         }
-        @unlink(Config::Dir('invites') . '/' . self::TokenHash($token) . '.json');
+        if ($taken !== null)
+            @unlink($taken);
         return $a;
     }
 

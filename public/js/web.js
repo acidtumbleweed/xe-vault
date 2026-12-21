@@ -1,7 +1,7 @@
-// xe-vault's page on the web (web/public/index.php): sign in with a name and the vault's password, or join with an
-// invite link (/join/<token>) and choose a password; app.js is the window once the vault is open. The password is
-// stretched here (Argon2id), the key opened here, and the server gets only a one-way sign-in secret and sealed items
-// (backend-web.js); it can't open anything.
+// xe-vault's page on the web (web/public/index.php): sign in with a name and the vault's password, or make an account
+// (a name, a password, and an invite code when the server's signup rule is `invite`: typed, or filled in by a
+// /join/<code> link); app.js is the window once the vault is open. The password is stretched here (Argon2id), the key
+// opened here, and the server gets only a one-way sign-in secret and sealed items (backend-web.js); it can't open anything.
 
 import { store } from './store.js';
 import { backend } from './backend-web.js';
@@ -13,45 +13,72 @@ const form = qs('[data-signin]');
 const err = qs('[data-error]');
 const note = qs('[data-note]');
 const tick = () => new Promise((r) => setTimeout(r, 30));
-/** An invite being used: {token, name}, else null. */
-let joining = null;
+/** The form makes an account (else it signs in). */
+let creating = false;
+/** The server's rule for new accounts: open | invite | off, null until asked. */
+let signup = null;
 
 function draw() {
-  qsa('[data-new]').forEach((el) => { el.hidden = !joining; });
-  qs('[data-name-field]').hidden = !!joining;
-  qs('[data-go]').textContent = joining ? 'Make my vault' : 'Sign in';
-  qs('[data-pw]').setAttribute('autocomplete', joining ? 'new-password' : 'current-password');
-  qs('[data-lead]').textContent = joining
-    ? `Welcome, ${joining.name}. Choose the password for your vault: it's stretched in this browser and opens the vault here; the server never sees it.`
+  qsa('[data-new]').forEach((el) => { el.hidden = !creating; });
+  qs('[data-code-field]').hidden = !(creating && signup !== 'open');
+  qs('[data-go]').textContent = creating ? 'Make my vault' : 'Sign in';
+  qs('[data-pw]').setAttribute('autocomplete', creating ? 'new-password' : 'current-password');
+  const choose = 'choose a name and a password for your vault: it\'s stretched in this browser and opens the vault here; the server never sees it.';
+  qs('[data-lead]').textContent = creating
+    ? (signup === 'open' ? 'C' + choose.slice(1) : `Type the invite code you were given, then ${choose}`)
     : 'Your passwords and files, encrypted in this browser before they go anywhere. Sign in to open your vault.';
+  qs('[data-switch]').hidden = signup === null || signup === 'off';
+  qs('[data-toggle]').textContent = creating ? 'I have an account: sign in' : 'New here? Create an account';
+  err.textContent = '';
+}
+
+function focusFirst() {
+  const code = qs('[data-code]');
+  (creating && signup !== 'open' && code.value === '' ? code : qs('[data-name]')).focus();
 }
 
 async function start() {
   const m = /^\/join\/([A-Za-z0-9_-]{16,})\/?$/.exec(location.pathname);
+  try { signup = (await backend.me()).signup ?? 'invite'; } catch { signup = 'invite'; }
   if (m) {
-    try {
-      const { name } = await backend.invite(m[1]);
-      joining = { token: m[1], name };
-    } catch (e) {
-      note.textContent = `That invite can't be used: ${e.message}`;
+    history.replaceState(null, '', '/');
+    if (signup === 'off') {
+      note.textContent = 'This server isn\'t taking new accounts right now.';
       note.hidden = false;
-      history.replaceState(null, '', '/');
+    } else {
+      creating = true;
+      qs('[data-code]').value = m[1];
+      if (signup === 'invite') {
+        try { await backend.invite(m[1]); } catch (e) {
+          note.textContent = `That invite can't be used: ${e.message}`;
+          note.hidden = false;
+        }
+      }
     }
   }
   draw();
-  (joining ? qs('[data-pw]') : qs('[data-name]')).focus();
+  focusFirst();
 }
+
+qs('[data-toggle]').addEventListener('click', () => {
+  creating = !creating;
+  note.hidden = true;
+  draw();
+  focusFirst();
+});
 
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   err.textContent = '';
   const password = form.password.value;
   const name = form.name.value.trim();
-  if (!joining && name === '') { err.textContent = 'Type your name.'; qs('[data-name]').focus(); return; }
-  if (password === '') { err.textContent = 'Type the vault\'s password.'; qs('[data-pw]').focus(); return; }
-  if (joining && [...password].length < fmt.MIN_PASSWORD) { err.textContent = `Use at least ${fmt.MIN_PASSWORD} characters (a few words is good).`; return; }
-  if (joining && password !== form.password2.value) { err.textContent = 'The two passwords aren\'t the same.'; return; }
-  ui.busy(form, true, joining ? 'Making your vault… a strong password takes a moment.' : 'Opening… a strong password takes a moment.');
+  const code = creating && signup !== 'open' ? form.code.value.trim() : '';
+  if (name === '') { err.textContent = creating ? 'Choose a name.' : 'Type your name.'; qs('[data-name]').focus(); return; }
+  if (creating && signup === 'invite' && code === '') { err.textContent = 'Type the invite code you were given.'; qs('[data-code]').focus(); return; }
+  if (password === '') { err.textContent = creating ? 'Choose the vault\'s password.' : 'Type the vault\'s password.'; qs('[data-pw]').focus(); return; }
+  if (creating && [...password].length < fmt.MIN_PASSWORD) { err.textContent = `Use at least ${fmt.MIN_PASSWORD} characters (a few words is good).`; return; }
+  if (creating && password !== form.password2.value) { err.textContent = 'The two passwords aren\'t the same.'; return; }
+  ui.busy(form, true, creating ? 'Making your vault… a strong password takes a moment.' : 'Opening… a strong password takes a moment.');
   let pw = null;
   let key = null;
   try {
@@ -59,11 +86,11 @@ form.addEventListener('submit', async (e) => {
     await tick();
     let who;
     let r;
-    if (joining) {
+    if (creating) {
       const v = fmt.newVault(password);
       key = v.key;
       pw = v.pw;
-      who = await backend.join(joining.token, v.head, fmt.loginSecret(pw));
+      who = await backend.join(name, code === '' ? null : code, v.head, fmt.loginSecret(pw));
       r = await store.enter('web', key);
     } else {
       const k = await backend.kdf(name);
@@ -74,17 +101,17 @@ form.addEventListener('submit', async (e) => {
       key = fmt.openVaultWith(head, pw);
       r = await store.enter('web', key);
     }
-    const created = !!joining;
-    joining = null;
-    history.replaceState(null, '', '/');
+    const created = creating;
+    creating = false;
     form.reset();
     note.hidden = true;
     draw();
     ui.opened({ name: who.name, path: location.host, drive: false, where: 'the server' }, r, created);
   } catch (e2) {
     err.textContent = e2.message;
-    qs('[data-pw]').focus();
-    qs('[data-pw]').select();
+    const at = /name/i.test(e2.message) && creating ? qs('[data-name]') : /invite/i.test(e2.message) ? qs('[data-code]') : qs('[data-pw]');
+    at.focus();
+    at.select();
   } finally {
     if (pw) fmt.sodium.memzero(pw);
     ui.busy(form, false);
@@ -93,8 +120,9 @@ form.addEventListener('submit', async (e) => {
 
 ui.onlock = () => {
   backend.logout();
+  creating = false;
   draw();
-  setTimeout(() => (joining ? qs('[data-pw]') : qs('[data-name]'))?.focus(), 50);
+  setTimeout(focusFirst, 50);
 };
 
 start();

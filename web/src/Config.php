@@ -14,10 +14,15 @@ final class Config
         $file = getenv('XEVAULT_WEB_CONFIG') ?: dirname(__DIR__) . '/config.php';
         if (!is_file($file))
             throw new \RuntimeException('xe-vault isn\'t set up on this server yet: web/config.php is missing (php web/bin/xevault setup).');
+        // Read as it is now: PHP's compile cache would otherwise keep an edited config (xevault signup, say) for a while.
+        if (function_exists('opcache_invalidate'))
+            @opcache_invalidate($file, true);
         $c = require $file;
         if (!is_array($c) || !is_string($c['data'] ?? null) || $c['data'] === '' || !preg_match('~^[0-9a-f]{64}$~', (string)($c['pepper'] ?? '')))
             throw new \RuntimeException('web/config.php needs a data folder and a 64-hex pepper (php web/bin/xevault setup).');
-        $c += ['quota' => 256 * 1024 * 1024, 'max_items' => 2100, 'session_idle' => 30, 'session_max' => 12, 'https' => true];
+        $c += ['quota' => 256 * 1024 * 1024, 'max_items' => 2100, 'max_accounts' => 100, 'session_idle' => 30, 'session_max' => 12, 'https' => true, 'signup' => 'invite'];
+        if (!in_array($c['signup'], ['open', 'invite', 'off'], true))
+            throw new \RuntimeException('web/config.php: signup is open, invite or off.');
         $data = rtrim($c['data'], '/');
         if (!is_dir($data) || !is_writable($data))
             throw new \RuntimeException("The data folder $data isn't there or can't be written.");
