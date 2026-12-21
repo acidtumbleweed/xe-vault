@@ -94,6 +94,10 @@ php web/bin/xevault invite me
 Open `http://127.0.0.1:8200/join/…`. `XEVAULT_WEB_CONFIG=<file>` points at a config somewhere else than
 `web/config.php` (the tests use it). `composer test` runs the web's PHP tests too (tests/web.php).
 
+Or in xe-developer: **🌐 Serve** on the app's page does the same from `phpxe-web.json` (the first time it runs
+`xevault setup --http` into `.phpxe-web/` in this folder, which Git ignores; `php web/bin/xevault invite me` with
+`XEVAULT_WEB_CONFIG=.phpxe-web/config.php` makes an invite for it), then shows it in a preview window or your browser.
+
 ## How it's put together
 
 | Path | |
@@ -104,6 +108,7 @@ Open `http://127.0.0.1:8200/join/…`. `XEVAULT_WEB_CONFIG=<file>` points at a c
 | `web/src/Sessions.php`, `Limits.php` | The cookie and its files; the counters that slow guessing. |
 | `web/src/Config.php`, `web/config.example.php` | The server's settings (`web/config.php` is never committed). |
 | `web/bin/xevault` | The admin's commands. |
+| `phpxe-web.json` (at the root) | The web side as the tools see it (xe-developer's Serve): docroot, front controller, environment, the one-time setup. |
 | `src/Items.php` | The same file store as the desktop app's, with the account's folder as its root. |
 | `public/js/web.js`, `backend-web.js` | The sign-in screen, and the page's calls to this server; everything else in `public/js` is shared with the desktop app. |
 

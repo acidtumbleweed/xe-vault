@@ -24,7 +24,7 @@
         "mode": "bundled",
         "protect": "pack",
         "before": ["vendor/bin/phpxe build pages build --config=phpxe.json --format=php"],
-        "exclude": ["*.md", "tests/", "pages/", "composer.lock", "storage/", "dist/", "docs/", "bin/", "web/"]
+        "exclude": ["*.md", "tests/", "pages/", "composer.lock", "storage/", "dist/", "docs/", "bin/", "web/", "phpxe-web.json"]
     },
     "dev": {
         "watch": ["pages", "components", "src", "lib", "public"],

@@ -1,0 +1,15 @@
+{
+    "docroot": "web/public",
+    "entry": "web/public/index.php",
+    "start": "/",
+    "php": {
+        "version": ">=8.2",
+        "extensions": ["json", "mbstring", "sodium"],
+        "ini": { "memory_limit": "256M" }
+    },
+    "env": { "XEVAULT_WEB_CONFIG": "{local}/config.php" },
+    "setup": {
+        "run": ["php web/bin/xevault setup --http --data={local}/data"],
+        "makes": "{local}/config.php"
+    }
+}

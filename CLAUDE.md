@@ -31,7 +31,11 @@ no npm (Node is needed only to run the JS tests).
   controller; POSTs need the page's header and `Sec-Fetch-Site`/`Origin` from this site. A password change goes
   through `store.changePassword` → `putHead` with `{old, new}` secrets (`Accounts::ChangePassword` checks the old,
   writes the head, then the verifier, and puts the head back if that fails). Quota per account (`quota`,
-  `max_items`) is checked before a write. web/README.md has the Hostinger steps; keep it true.
+  `max_items`) is checked before a write. web/README.md has the Hostinger steps; keep it true. `phpxe-web.json` (the
+  root) declares this web side for the tools, the way phpxe-desktop.json declares the desktop app: docroot
+  web/public, entry, `env` XEVAULT_WEB_CONFIG under `{local}` = .phpxe-web/ (gitignored), `setup` = `xevault setup
+  --http` once (`makes` the config). xe-developer's 🌐 Serve reads it; phpxe-desktop never does (its manifest refuses
+  unknown keys, which is why it's a file of its own), and the desktop build excludes it.
 
 - **The vault format and crypto are xe-agent's.** `public/js/format.js` is that format in libsodium.js (Argon2id →
   XSalsa20-Poly1305 for the key in vault.json, XChaCha20-Poly1305 with the facts line as AD for items, byte for
