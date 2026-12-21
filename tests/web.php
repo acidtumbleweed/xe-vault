@@ -15,7 +15,7 @@ use XeVault\Web\Config;
 use XeVault\Web\Limits;
 use XeVault\Web\Wait;
 
-require __DIR__ . '/../vendor/autoload.php';
+require __DIR__ . '/../web/autoload.php';
 if (!function_exists('test'))
     require __DIR__ . '/lib.php';
 

@@ -108,6 +108,7 @@ Or in xe-developer: **🌐 Serve** on the app's page does the same from `phpxe-w
 | `web/src/Sessions.php`, `Limits.php` | The cookie and its files; the counters that slow guessing. |
 | `web/src/Config.php`, `web/config.example.php` | The server's settings (`web/config.php` is never committed). |
 | `web/bin/xevault` | The admin's commands. |
+| `web/autoload.php` | Composer's autoloader plus the web's classes, for a checkout whose vendor/ was dumped before web/src existed. |
 | `phpxe-web.json` (at the root) | The web side as the tools see it (xe-developer's Serve): docroot, front controller, environment, the one-time setup. |
 | `src/Items.php` | The same file store as the desktop app's, with the account's folder as its root. |
 | `public/js/web.js`, `backend-web.js` | The sign-in screen, and the page's calls to this server; everything else in `public/js` is shared with the desktop app. |

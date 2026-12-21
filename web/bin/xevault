@@ -14,7 +14,7 @@
 use XeVault\Web\Accounts;
 use XeVault\Web\Config;
 
-require dirname(__DIR__, 2) . '/vendor/autoload.php';
+require dirname(__DIR__) . '/autoload.php';
 
 $args = array_slice($argv, 1);
 $opts = [];

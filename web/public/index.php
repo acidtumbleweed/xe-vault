@@ -39,7 +39,7 @@ use XeVault\Web\Limits;
 use XeVault\Web\Sessions;
 use XeVault\Web\Wait;
 
-require dirname(__DIR__, 2) . '/vendor/autoload.php';
+require dirname(__DIR__) . '/autoload.php';
 ini_set('display_errors', '0');
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';

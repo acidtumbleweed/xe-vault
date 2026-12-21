@@ -27,7 +27,9 @@ no npm (Node is needed only to run the JS tests).
   (HttpOnly Secure SameSite=Strict `__Host-` cookie, idle 30 min / 12 h, ended on lock and, for other devices, on a
   password change), `Limits.php` (five free misses, then 1, 2, 4… 60 minutes, per name and per address; `Wait` →
   429), `Config.php` (web/config.php, never committed; `XEVAULT_WEB_CONFIG` for tests; the data folder must be
-  outside the web root). Security headers and the stricter CSP (`default-src 'none'`) are set in the front
+  outside the web root). The front controller, the CLI and tests/web.php load `web/autoload.php`: Composer's
+  autoloader, and a fallback for `XeVault\Web\` when vendor/ was dumped before web/src existed (a pull without
+  `composer install`: that broke a release's `composer test` once). Security headers and the stricter CSP (`default-src 'none'`) are set in the front
   controller; POSTs need the page's header and `Sec-Fetch-Site`/`Origin` from this site. A password change goes
   through `store.changePassword` → `putHead` with `{old, new}` secrets (`Accounts::ChangePassword` checks the old,
   writes the head, then the verifier, and puts the head back if that fails). Quota per account (`quota`,
