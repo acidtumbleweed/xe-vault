@@ -4,16 +4,23 @@
 /*
  * xe-vault on the web: the admin's commands, run on the server (SSH).
  *
- *   php web/bin/xevault setup [--data=<folder>] [--http] [--signup=open|invite|off]
- *                                                           writes web/config.php (a fresh pepper) and makes the data folder
+ *   php web/bin/xevault setup [--data=<folder>] [--http] [--signup=open|invite|off] [--admin=<name> | --first-admin]
+ *                                                           writes web/config.php (a fresh pepper), makes the data folder, and
+ *                                                           asks who the admin is: their name and password (the account is made
+ *                                                           here), or --first-admin: the first account made on the page is the admin
+ *   php web/bin/xevault admin [<name>]                      who the admin is; with a name, that account is the admin now
  *   php web/bin/xevault signup open|invite|off              who may make an account on the sign-in page (invite: with a code)
  *   php web/bin/xevault invite [--days=7]                   an invite code for one new account: give it to the person
  *   php web/bin/xevault accounts                            every account, with what it holds
  *   php web/bin/xevault remove <name> --yes                 an account and everything in it, gone
  *   php web/bin/xevault docroot <folder>                    a stub index.php and .htaccess in a web root that point here
+ *
+ * Signed in, the admin has the same things on the page: 🛠 Server in the sidebar.
  */
 
+use XeAgent\Vault;
 use XeVault\Web\Accounts;
+use XeVault\Web\Admin;
 use XeVault\Web\Config;
 
 require dirname(__DIR__) . '/autoload.php';
@@ -21,7 +28,7 @@ require dirname(__DIR__) . '/autoload.php';
 $args = array_slice($argv, 1);
 $opts = [];
 foreach ($args as $i => $a)
-    if (preg_match('~^--([a-z]+)(?:=(.*))?$~', $a, $m))
+    if (preg_match('~^--([a-z][a-z-]*)(?:=(.*))?$~', $a, $m))
     {
         $opts[$m[1]] = $m[2] ?? true;
         unset($args[$i]);
@@ -29,17 +36,31 @@ foreach ($args as $i => $a)
 $args = array_values($args);
 $cmd = $args[0] ?? 'help';
 $web = dirname(__DIR__);
-$configFile = getenv('XEVAULT_WEB_CONFIG') ?: "$web/config.php";
+$configFile = Config::File();
 $rules = ['open', 'invite', 'off'];
 
-/** The config file's text for its settings, one a line, booleans as words. */
-function config_text(array $c): string
+/** A line typed at the terminal. */
+function ask(string $question): string
 {
-    $lines = '';
-    foreach ($c as $k => $v)
-        $lines .= '    ' . var_export($k, true) . ' => ' . (is_bool($v) ? ($v ? 'true' : 'false') : var_export($v, true)) . ",\n";
-    return "<?php\n\n// xe-vault on the web (see config.example.php). Written by web/bin/xevault.\nreturn [\n$lines];\n";
+    echo $question;
+    return trim((string)fgets(STDIN));
 }
+
+/** A password typed at the terminal, not echoed (echo goes off before the question shows, so nothing typed early shows either). */
+function ask_password(string $question): string
+{
+    $was = trim((string)shell_exec('stty -g 2>/dev/null'));
+    if ($was !== '')
+        shell_exec('stty -echo');
+    echo $question;
+    $p = rtrim((string)fgets(STDIN), "\r\n");
+    if ($was !== '')
+        shell_exec('stty ' . escapeshellarg($was));
+    echo "\n";
+    return $p;
+}
+
+const SERVER_PANEL = 'Signed in, 🛠 Server in the sidebar has the server\'s settings: who may make an account, invite codes, the accounts.';
 
 try
 {
@@ -52,6 +73,37 @@ try
             $signup = (string)($opts['signup'] ?? 'invite');
             if (!in_array($signup, $rules, true))
                 throw new InvalidArgumentException('--signup is open, invite or off.');
+            // Who the admin is: asked here, or --admin=<name> (the password asked, or piped in), or --first-admin.
+            $first = !empty($opts['first-admin']);
+            $admin = isset($opts['admin']) ? Accounts::CheckName((string)$opts['admin']) : null;
+            $tty = stream_isatty(STDIN);
+            if ($first && $admin !== null)
+                throw new InvalidArgumentException('--admin=<name> or --first-admin, not both.');
+            if (!$first && $admin === null)
+            {
+                if (!$tty)
+                    throw new RuntimeException("setup needs to know who the admin is. --admin=<name>: their account is made now (the password is asked at the terminal; with no terminal, it's read from stdin: printf '%s\\n' \"\$PASSWORD\" | php web/bin/xevault setup --admin=<name>). --first-admin: the first account made on the page becomes the admin (a server on your own computer).");
+                echo "The admin is an account like any other, with the server's settings on its page. Yours:\n";
+                $admin = Accounts::CheckName(ask('  Name (2 to 40 letters, digits, dots, dashes, underscores): '));
+            }
+            $password = '';
+            if ($admin !== null)
+            {
+                if ($tty)
+                {
+                    $password = ask_password("  The vault's password (10+ characters; typed here once, stretched here, never kept; nothing can open the vault without it): ");
+                    Vault::CheckPassword($password);
+                    if (ask_password('  The same again: ') !== $password)
+                        throw new InvalidArgumentException('The two passwords aren\'t the same.');
+                }
+                else
+                {
+                    $password = rtrim((string)fgets(STDIN), "\r\n");
+                    if ($password === '')
+                        throw new RuntimeException("The admin's password: with no terminal to ask at, it's read from stdin (printf '%s\\n' \"\$PASSWORD\" | php web/bin/xevault setup --admin=$admin ...).");
+                    Vault::CheckPassword($password);
+                }
+            }
             $home = getenv('HOME') ?: dirname($web, 2);
             $data = rtrim((string)($opts['data'] ?? "$home/xe-vault-data"), '/');
             if (!is_dir($data) && !@mkdir($data, 0700, true))
@@ -59,24 +111,44 @@ try
             @chmod($data, 0700);
             file_put_contents("$data/.htaccess", "Require all denied\n");
             $https = empty($opts['http']);
-            file_put_contents($file, config_text(['data' => $data, 'pepper' => bin2hex(random_bytes(32)), 'signup' => $signup, 'max_accounts' => 100,
-                'quota' => 256 * 1024 * 1024, 'max_items' => 2100, 'session_idle' => 30, 'session_max' => 12, 'https' => $https]));
-            chmod($file, 0600);
+            Config::Write(['data' => $data, 'pepper' => bin2hex(random_bytes(32)), 'signup' => $signup, 'first_admin' => $first, 'max_accounts' => 100,
+                'quota' => 256 * 1024 * 1024, 'max_items' => 2100, 'session_idle' => 30, 'session_max' => 12, 'https' => $https]);
             echo "Written: $file\nData folder: $data (keep it outside the web root; back it up: it holds every vault, encrypted)\n";
             echo $https ? "HTTPS is on (the cookie is __Host- and Secure).\n" : "HTTPS is OFF: only for php -S on your own computer.\n";
             echo ['open' => "Anyone who finds the page can make an account (signup: open).\n",
-                'invite' => "An account takes an invite code (signup: invite). Next: php web/bin/xevault invite\n",
+                'invite' => "An account takes an invite code (signup: invite): php web/bin/xevault invite, or the Server panel.\n",
                 'off' => "Nobody can make an account yet (signup: off): php web/bin/xevault signup invite, or open, when they may.\n"][$signup];
+            if ($admin !== null)
+            {
+                if ($tty)
+                    echo "Making the admin's vault (a strong password takes a moment)…\n";
+                [$head, $secret] = Accounts::VaultFor($password);
+                sodium_memzero($password);
+                Admin::Set(Accounts::Create($admin, $head, $secret)['name']);
+                echo "The admin's account: $admin. Sign in on the page with that name and password. " . SERVER_PANEL . "\n";
+            }
+            else
+                echo "No admin yet: the first account made on the page becomes it (first_admin in the config). " . SERVER_PANEL . "\n";
+            break;
+        case 'admin':
+            if (isset($args[1]))
+            {
+                $a = Admin::Set($args[1]);
+                echo "{$a['name']} is the admin now. " . SERVER_PANEL . "\n";
+                break;
+            }
+            $a = Admin::Get();
+            if ($a !== null)
+                echo "The admin is {$a['name']}. " . SERVER_PANEL . "\n";
+            else
+                echo Config::Get()['first_admin'] ? "No admin yet: the first account made on the page becomes it (first_admin in the config).\n"
+                    : "No admin: php web/bin/xevault admin <name> makes an account the admin.\n";
             break;
         case 'signup':
             $rule = $args[1] ?? '';
             if (!in_array($rule, $rules, true))
                 throw new InvalidArgumentException('signup open|invite|off: who may make an account on the sign-in page (invite: with a code from `invite`).');
-            $c = Config::Get();
-            unset($c['data']);
-            $c = ['data' => Config::Get()['data']] + $c;
-            $c['signup'] = $rule;
-            file_put_contents($configFile, config_text($c));
+            Config::Write(['signup' => $rule] + Config::Get());
             echo ['open' => "Anyone who finds the page can make an account now.\n", 'invite' => "An account takes an invite code now (php web/bin/xevault invite).\n",
                 'off' => "Nobody can make an account now; sign-ins go on as before.\n"][$rule];
             break;
@@ -93,14 +165,19 @@ try
             if (!$all)
                 echo "No accounts yet.\n";
             foreach ($all as $a)
-                printf("%-24s made %s  last sign-in %-20s  %6.1f MB in %d item(s)\n", $a['name'], substr($a['created'], 0, 10), $a['seen'] !== '' ? $a['seen'] : 'never', $a['bytes'] / 1048576, $a['items']);
+                printf("%-24s made %s  last sign-in %-20s  %6.1f MB in %d item(s)%s\n", $a['name'], substr($a['created'], 0, 10), $a['seen'] !== '' ? $a['seen'] : 'never', $a['bytes'] / 1048576, $a['items'], $a['admin'] ? '  (the admin)' : '');
+            if ($all && !array_filter(array_column($all, 'admin')))
+                echo Config::Get()['first_admin'] ? "(No admin yet: the first account made on the page becomes it.)\n" : "(No admin: php web/bin/xevault admin <name>.)\n";
             break;
         case 'remove':
             $name = $args[1] ?? throw new InvalidArgumentException('remove <name> --yes');
             if (empty($opts['yes']))
                 throw new InvalidArgumentException("This deletes $name's vault for good. Add --yes to do it.");
+            $wasAdmin = ($a = Accounts::ByName($name)) !== null && Admin::Is($a['id']);
             Accounts::Remove($name);
             echo "$name is removed.\n";
+            if ($wasAdmin)
+                echo "That was the admin: there's none now (php web/bin/xevault admin <name>).\n";
             break;
         case 'docroot':
             $dir = rtrim((string)($args[1] ?? ''), '/');
@@ -112,7 +189,7 @@ try
             echo "Written: $dir/index.php (requires $target) and $dir/.htaccess\n";
             break;
         default:
-            echo "xe-vault web admin:\n  setup [--data=<folder>] [--http] [--signup=open|invite|off]\n  signup open|invite|off\n  invite [--days=7]\n  accounts\n  remove <name> --yes\n  docroot <folder>\n";
+            echo "xe-vault web admin:\n  setup [--data=<folder>] [--http] [--signup=open|invite|off] [--admin=<name> | --first-admin]\n  admin [<name>]\n  signup open|invite|off\n  invite [--days=7]\n  accounts\n  remove <name> --yes\n  docroot <folder>\n";
             if ($cmd !== 'help')
                 exit(1);
     }

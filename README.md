@@ -119,7 +119,7 @@ file (`.github/workflows/release.yml`, `bin/release.sh`).
 | `public/js/format.js`, `document.js` | The vault's format in libsodium.js, and the passwords document with its rules: the shared core. |
 | `public/js/store.js`, `backend.js`, `backend-web.js` | The vault as the page uses it (the key in memory, every change sealed here), and the calls to PHP on this computer or to a web server. |
 | `pages/index.html`, `pages/web.html`, `components/` | The two pages (the drives' lock screen, the web's sign-in) around the one window (`vault-app.html`); phpxe templates → `build/`. |
-| `public/js/app.js`, `vault.js`, `web.js`, `public/app.css` | The window: categories, passwords, files (adding, dropping, saving a copy), the copy-to-another-drive dialog, locking by itself; the desktop's and the web's lock screens. |
+| `public/js/app.js`, `vault.js`, `web.js`, `admin.js`, `public/app.css` | The window: categories, passwords, files (adding, dropping, saving a copy), the copy-to-another-drive dialog, locking by itself; the desktop's and the web's lock screens; the web admin's Server panel. |
 | `web/` | The web server: front controller, accounts, sessions, limits, the admin's commands, its README. |
 | `phpxe-web.json` | The web side declared for the tools (xe-developer's Serve): its docroot, front controller, environment, one-time setup and the admin's commands. |
 | `public/vendor/` | libsodium.js (the sumo build), vendored. |

@@ -17,10 +17,17 @@ sign in. It can't open a vault, and neither can anyone who copies its disk.
   copied data folder can't be used to try passwords against the sign-ins, and a copied config can't either: both are
   needed, and even then each guess costs an Argon2id run, the same as guessing against the vault itself.
 - **Accounts** are made on the sign-in page ("Create an account": a name and a password; the vault is made in the
-  browser), as the server's `signup` setting allows: `invite` (the default: an invite code from the admin,
-  `php web/bin/xevault invite`, good for one account), `open` (anyone who finds the page: your own computer, or a
-  server for people you trust) or `off` (nobody, until you say otherwise). No email, no password reset (nothing can
-  open a vault without its password, the server included: keep the password somewhere safe).
+  browser), as the server's `signup` setting allows: `invite` (the default: an invite code from the admin, good for
+  one account), `open` (anyone who finds the page: your own computer, or a server for people you trust) or `off`
+  (nobody, until you say otherwise). No email, no password reset (nothing can open a vault without its password, the
+  server included: keep the password somewhere safe).
+- **The admin** is an account like any other, with one more thing on its page: **🛠 Server** in the sidebar, where
+  the sign-up rule is set, invite codes are made and the accounts are listed (what the server can see of each: when
+  it was made, when it last signed in, how much its vault takes) and removed. Setup makes the admin's account, so
+  that is the one exception to "the server never sees your password": at setup it's typed on the server's own
+  terminal, stretched there, and not kept anywhere; everything after that happens in the browser. The same things
+  are commands on the server (`php web/bin/xevault …`), and `xevault admin <name>` hands the place to another
+  account.
 - **Sessions**: a cookie the page can't read (`HttpOnly`, `Secure`, `SameSite=Strict`, `__Host-`), ended by locking,
   by 30 minutes without a request, by 12 hours whatever happens, and for every other device when the password changes.
   A session on its own opens nothing: the key is in the page, and only while it's open.
@@ -52,11 +59,15 @@ you as `~/domains/vault.example.com/public_html`.
 
    (`composer` may be `php composer.phar` on some hosts.)
 
-2. **Set it up**: a data folder outside the web root, and the config with a fresh pepper:
+2. **Set it up**: a data folder outside the web root, the config with a fresh pepper, and your own account, the
+   admin's. It asks for your name and the vault's password (typed twice, not shown; 10 characters or more, and
+   nothing can open the vault without it):
 
    ```bash
    php web/bin/xevault setup --data=$HOME/xe-vault-data
    ```
+
+   (For a script that sets servers up: `--admin=<name>` with the password piped in on stdin.)
 
 3. **Point the web root at it**: only a two-line `index.php` and an `.htaccess` go there; the page's files are served
    through them.
@@ -69,41 +80,48 @@ you as `~/domains/vault.example.com/public_html`.
    and checked in memory), `post_max_size` and `upload_max_filesize` at least 64M. Make sure HTTPS is on (Hostinger's
    free certificate) and "force HTTPS" too.
 
-5. **Make your account**:
+5. **Sign in** at `https://vault.example.com/` with the name and password from step 2, on your phone too. Your
+   vault is empty; the sidebar has **🛠 Server**. Someone else gets an account through an invite code made there
+   (**New invite code**, then **Copy link**: the link fills the code in on the sign-in page's "Create an account";
+   they choose their own name and password, and their vault is made in their browser; one code, one account, good
+   for 7 days), or on the server:
 
    ```bash
    php web/bin/xevault invite
    ```
 
-   It prints an invite code and a path like `/join/<code>`. Open `https://vault.example.com/join/<code>` on your
-   phone (or the page's "Create an account", and type the code), choose a name and the vault's password, and you're
-   in. One code, one account; it's good for 7 days (`--days=30` for longer). `php web/bin/xevault signup open` lets
-   anyone who finds the page make an account, `signup off` lets nobody, `signup invite` is this default.
+   The panel's "Who may make an account" is `php web/bin/xevault signup open|invite|off` on the server: `open` lets
+   anyone who finds the page make an account, `off` lets nobody, `invite` is the default.
 
 6. **Updating**: `cd ~/xe-vault && git pull && composer install --no-dev && composer build`. Nothing else: the data
    folder is untouched, the browsers pick up the new files within the hour (they're cached for one).
 
-Other commands: `php web/bin/xevault accounts` (every account, with what it holds) and
-`php web/bin/xevault remove <name> --yes`. Back up the data folder: it holds every vault, encrypted, and the
-`account.json` files; with `web/config.php` (the pepper) it's everything the server has.
+Other commands: `php web/bin/xevault admin [<name>]` (who the admin is; with a name, that account is the admin
+now), `accounts` (every account, with what it holds) and `remove <name> --yes`. Back up the data folder: it holds
+every vault, encrypted, the `account.json` files and who the admin is; with `web/config.php` (the pepper) it's
+everything the server has.
 
 ## Trying it on your own computer
 
 ```bash
-php web/bin/xevault setup --data=/tmp/xe-vault-data --http --signup=open   # --http: no HTTPS on php -S (never live)
+php web/bin/xevault setup --data=/tmp/xe-vault-data --http --signup=open --first-admin   # --http: no HTTPS on php -S (never live)
 php -S 127.0.0.1:8200 web/public/index.php
 ```
 
-Open `http://127.0.0.1:8200/` and "Create an account": with `--signup=open` it needs no code. `XEVAULT_WEB_CONFIG=<file>`
-points at a config somewhere else than `web/config.php` (the tests use it). `composer test` runs the web's PHP tests
-too (tests/web.php).
+Open `http://127.0.0.1:8200/` and "Create an account": with `--signup=open` it needs no code, and with
+`--first-admin` the first account made is the admin (**🛠 Server** appears in its sidebar), so nothing is typed at a
+terminal. Never use `--first-admin` on a server strangers can reach: whoever is first would be the admin.
+`XEVAULT_WEB_CONFIG=<file>` points at a config somewhere else than `web/config.php` (the tests use it).
+`composer test` runs the web's PHP tests too (tests/web.php).
 
 Or in xe-developer: **🌐 Serve** on the app's page does the same from `phpxe-web.json` (the first time it runs
-`xevault setup --http --signup=open` into `.phpxe-web/` in this folder, which Git ignores), then shows it in a preview
-window or your browser. The admin's commands are buttons on that page too (**Invite code**, **Accounts**, the three
-**Sign-ups** rules), run with that config; what they print shows in xe-developer's console. In a terminal, the same
-commands take `XEVAULT_WEB_CONFIG=.phpxe-web/config.php` in front. A `.phpxe-web/config.php` from before the signup
-setting existed takes invite codes until **Sign-ups: anyone** is pressed.
+`xevault setup --http --signup=open --first-admin` into `.phpxe-web/` in this folder, which Git ignores), then shows it
+in a preview window or your browser. Make the first account: you're the admin. The admin's commands are buttons on
+that page too (**Who's the admin**, **Invite code**, **Accounts**, the three **Sign-ups** rules), run with that
+config; what they print shows in xe-developer's console. In a terminal, the same commands take
+`XEVAULT_WEB_CONFIG=.phpxe-web/config.php` in front. A `.phpxe-web/` from before the admin existed has no admin:
+delete the folder and Serve again (it's test data), or name your account in a terminal:
+`XEVAULT_WEB_CONFIG=.phpxe-web/config.php php web/bin/xevault admin <name>`.
 
 ## How it's put together
 
@@ -111,14 +129,15 @@ setting existed takes invite codes until **Sign-ups: anyone** is pressed.
 |---|---|
 | `web/public/index.php` | The front controller: the page, its files from `public/`, `/api` (sign-in, then the vault's files behind the session). |
 | `web/public/.htaccess` | Everything to index.php; nothing else in the web root is served. |
-| `web/src/Accounts.php` | Accounts (each a folder with its vault in the drive vault's format) as the signup rule allows, invite codes, the sign-in verifier, the quota. |
+| `web/src/Accounts.php` | Accounts (each a folder with its vault in the drive vault's format) as the signup rule allows, invite codes, the sign-in verifier, the quota; the admin's vault made at setup. |
+| `web/src/Admin.php` | Who the admin is (`<data>/admin`): set at setup, by name, or the first account made when the config says so. |
 | `web/src/Sessions.php`, `Limits.php` | The cookie and its files; the counters that slow guessing. |
 | `web/src/Config.php`, `web/config.example.php` | The server's settings (`web/config.php` is never committed). |
 | `web/bin/xevault` | The admin's commands. |
 | `web/autoload.php` | Composer's autoloader plus the web's classes, for a checkout whose vendor/ was dumped before web/src existed. |
 | `phpxe-web.json` (at the root) | The web side as the tools see it (xe-developer's Serve): docroot, front controller, environment, the one-time setup, the admin's commands. |
 | `src/Items.php` | The same file store as the desktop app's, with the account's folder as its root. |
-| `public/js/web.js`, `backend-web.js` | The sign-in screen, and the page's calls to this server; everything else in `public/js` is shared with the desktop app. |
+| `public/js/web.js`, `backend-web.js`, `admin.js` | The sign-in screen, the page's calls to this server, and the admin's Server panel; everything else in `public/js` is shared with the desktop app. |
 
 An account's folder *is* a drive vault: copied onto a removable drive as `xe-vault/`, the desktop app opens it with the
 same password (and the other way round, a drive's `xe-vault/` folder dropped into an account's folder is that

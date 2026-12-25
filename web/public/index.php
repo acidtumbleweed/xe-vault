@@ -8,11 +8,12 @@
  *
  *   GET  /, /join/<token>      the page (sign in, or join with an invite)
  *   GET  /js/*, /vendor/*, /app.css, /icon.png   the page's files, from public/
- *   GET  /api/me               {name, signup}: who's signed in (null when nobody), and the server's rule for new accounts (open | invite | off)
+ *   GET  /api/me               {name, admin, signup, firstAdmin}: who's signed in (null when nobody) and whether they're the admin,
+ *                              the server's rule for new accounts (open | invite | off), whether the first account made becomes the admin
  *   POST /api/invite           {code}                 → {ok}: the code is good (a /join/<code> link, checked before the form)
  *   POST /api/kdf              {name}                 → {salt, ops, mem}: to stretch the password with (made up for a name that isn't an account)
- *   POST /api/join             {name, code?, head, secret} → {name}, signed in: a new account, its vault's head, its sign-in verifier
- *   POST /api/login            {name, secret}         → {name}, signed in
+ *   POST /api/join             {name, code?, head, secret} → {name, admin}, signed in: a new account, its vault's head, its sign-in verifier
+ *   POST /api/login            {name, secret}         → {name, admin}, signed in
  *   POST /api/logout           → {ok}
  *   signed in:
  *   POST /api/head             → {head}
@@ -21,6 +22,11 @@
  *   POST /api/items/get        {name}                 → the item's text
  *   POST /api/items/put        application/octet-stream: one JSON line {name, was} + "\n" + the text → {meta}; 409 when stale
  *   POST /api/items/delete     {name}                 → {ok}
+ *   the admin, signed in (403 for anyone else):
+ *   POST /api/admin            → {admin, signup, accounts: [{name, created, seen, bytes, items, admin}], invites, maxAccounts, quota}
+ *   POST /api/admin/signup     {rule}                 → {signup}: who may make an account (written to the config)
+ *   POST /api/admin/invite     {days?}                → {code, days}: an invite for one account
+ *   POST /api/admin/remove     {name}                 → {ok}: an account and its vault, gone (not the admin's own)
  *   POSTs need the header X-Xe-Vault: 1 and come from this origin. Errors: {error}; 401 = sign in again (the page locks);
  *   429 = too many tries. Nothing of a request's body is ever logged.
  *
@@ -34,6 +40,7 @@ use XeVault\Http;
 use XeVault\Items;
 use XeVault\Stale;
 use XeVault\Web\Accounts;
+use XeVault\Web\Admin;
 use XeVault\Web\Config;
 use XeVault\Web\Limits;
 use XeVault\Web\Sessions;
@@ -113,7 +120,8 @@ if ($method === 'GET')
     if ($path === '/api/me')
     {
         $id = Sessions::Current();
-        Http::JsonOut(['name' => $id === null ? null : (Accounts::ById($id)['name'] ?? null), 'signup' => $config['signup']]);
+        $a = $id === null ? null : Accounts::ById($id);
+        Http::JsonOut(['name' => $a['name'] ?? null, 'admin' => $a !== null && Admin::Is($a['id']), 'signup' => $config['signup'], 'firstAdmin' => Admin::Vacant()]);
     }
     if ($path !== '/' && !preg_match('~^/join/[A-Za-z0-9_-]{16,64}/?$~', $path))
         Http::JsonOut(['error' => 'No such thing.'], 404);
@@ -163,8 +171,9 @@ try
             Limits::Check("ip:$ip", 20);
             try { $a = Accounts::Join($name, isset($b['code']) ? (string)$b['code'] : null, $b['head'] ?? null, (string)($b['secret'] ?? '')); }
             catch (\InvalidArgumentException $e) { Limits::Fail("ip:$ip", 20); throw $e; }
+            $admin = Admin::Claim($a['id']);
             Sessions::Start($a['id']);
-            Http::JsonOut(['name' => $a['name']]);
+            Http::JsonOut(['name' => $a['name'], 'admin' => $admin]);
         case '/api/login':
             $who = 'name:' . strtolower(trim($name));
             Limits::Check("ip:$ip", 20);
@@ -178,7 +187,7 @@ try
             }
             Limits::Clear($who);
             Sessions::Start($a['id']);
-            Http::JsonOut(['name' => $a['name']]);
+            Http::JsonOut(['name' => $a['name'], 'admin' => Admin::Is($a['id'])]);
         case '/api/logout':
             Sessions::End();
             Http::JsonOut(['ok' => true]);
@@ -212,6 +221,32 @@ try
         case '/api/items/delete':
             Items::Delete($root, $name);
             Http::JsonOut(['ok' => true]);
+    }
+    // The admin's: the Server panel. The same things web/bin/xevault does on the server; no vault is open to any of it.
+    if (str_starts_with($path, '/api/admin'))
+    {
+        if (!Admin::Is($a['id']))
+            Http::JsonOut(['error' => 'Only the server\'s admin can do that.'], 403);
+        switch ($path)
+        {
+            case '/api/admin':
+                Http::JsonOut(['admin' => $a['name'], 'signup' => $config['signup'], 'accounts' => Accounts::All(), 'invites' => Accounts::Invites(),
+                    'maxAccounts' => (int)$config['max_accounts'], 'quota' => (int)$config['quota']]);
+            case '/api/admin/signup':
+                $rule = (string)($b['rule'] ?? '');
+                if (!in_array($rule, ['open', 'invite', 'off'], true))
+                    throw new \InvalidArgumentException('The rule is open, invite or off.');
+                Config::Write(['signup' => $rule] + $config);
+                Http::JsonOut(['signup' => $rule]);
+            case '/api/admin/invite':
+                $days = max(1, min(365, (int)($b['days'] ?? 7)));
+                Http::JsonOut(['code' => Accounts::Invite($days), 'days' => $days]);
+            case '/api/admin/remove':
+                if (strtolower(trim($name)) === $a['name'])
+                    throw new \InvalidArgumentException('That\'s your own account, the admin\'s: it stays (on the server, php web/bin/xevault admin <name> hands the place to someone else first).');
+                Accounts::Remove($name);
+                Http::JsonOut(['ok' => true]);
+        }
     }
     Http::JsonOut(['error' => 'No such thing.'], 404);
 }

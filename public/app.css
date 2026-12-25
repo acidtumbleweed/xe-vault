@@ -174,3 +174,19 @@ input[type=password], input[data-secret] { font-family: var(--mono); letter-spac
   .head .count { display: block; margin: 2px 0 0; }
 }
 @media (prefers-reduced-motion: reduce) { .strength .bar span { transition: none; } }
+
+/* region the Server panel (the web's admin) */
+.server-rule { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.server-rule legend { font-size: 12.5px; color: var(--muted); padding: 0; margin-bottom: 4px; }
+.server-rule label { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.server-rule input { margin: 0; accent-color: var(--accent); }
+.server-section { display: flex; flex-direction: column; gap: 8px; }
+.server-section h3 { font-size: 14px; margin: 0; }
+.server-code { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; }
+.server-code code { flex: 1; min-width: 0; font-size: 15px; letter-spacing: 0.04em; overflow-wrap: anywhere; user-select: all; }
+.server-accounts { display: flex; flex-direction: column; gap: 6px; }
+.server-account { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; }
+.server-account b { margin-right: 6px; }
+.server-account .what { display: block; color: var(--muted); font-size: 12px; }
+.server-account input { flex: 1; min-width: 120px; }
+/* endregion */

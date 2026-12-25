@@ -2,15 +2,16 @@
 
 /*
  * xe-vault on the web: php tests/web.php (tests/run.php runs it too). Accounts (the signup rules: invite, open, off),
- * sessions and limits on a temp data folder, then the routes on php -S: an invite, joining with a head the page would
- * make, signing in (and failing, and being slowed), the items behind the session, stale writes, the quota, a password
- * change that ends other sessions, signing out, the headers.
+ * the admin, sessions and limits on a temp data folder, then the routes on php -S: an invite, joining with a head the
+ * page would make, signing in (and failing, and being slowed), the items behind the session, stale writes, the quota,
+ * the admin's routes, a password change that ends other sessions, signing out, the headers; then the CLI's setup.
  */
 
 use XeAgent\Clock;
 use XeAgent\Vault;
 use XeVault\Items;
 use XeVault\Web\Accounts;
+use XeVault\Web\Admin;
 use XeVault\Web\Config;
 use XeVault\Web\Limits;
 use XeVault\Web\Wait;
@@ -67,7 +68,16 @@ test('the config: read from the folder it is in (the CLI in the project, the dat
     rejected(fn() => Config::Get(), 'inside the web root');
     unset($_SERVER['DOCUMENT_ROOT']);
     chdir($was);
-    Config::Reset();
+    web_config(['first_admin' => 'yes']);
+    rejected(fn() => Config::Get(), 'first_admin is true or false');
+    web_config();
+    same([false, 'invite'], [Config::Get()['first_admin'], Config::Get()['signup']], 'the defaults');
+    // Written: the data folder first, booleans as words, read back the same; the next Get() sees it.
+    Config::Write(['signup' => 'open', 'first_admin' => true] + Config::Get());
+    $text = file_get_contents("$tmp/config.php");
+    ok(str_starts_with($text, "<?php\n") && preg_match("~^    'data' => ~m", $text) && str_contains($text, "'first_admin' => true,") && str_contains($text, "'https' => false,"), $text);
+    same(['open', true, 200000], [Config::Get()['signup'], Config::Get()['first_admin'], Config::Get()['quota']]);
+    web_config();
 });
 
 test('accounts: the signup rules (invite: a code, used once; open; off), signed in with the right secret only; the kdf answer gives nothing away', function () {
@@ -147,6 +157,62 @@ test('accounts: the signup rules (invite: a code, used once; open; off), signed 
     rejected(fn() => Accounts::Remove('ann'), 'no account');
 });
 
+test('the admin: one account, named in the data folder; set by name; the first account made takes the place only when the config says so; gone with the account; a vault made here at setup', function () use ($tmp) {
+    web_config(['signup' => 'open']);
+    same(null, Admin::Get());
+    ok(!Admin::Vacant(), 'first_admin is off by default: nobody takes the place by being first');
+    [$head, , $secret] = vault_for(PW);
+    $a = Accounts::Join('ann', null, $head, $secret);
+    ok(!Admin::Claim($a['id']));
+    same(null, Admin::Get());
+    web_config(['signup' => 'open', 'first_admin' => true]);
+    ok(Admin::Vacant());
+    ok(Admin::Claim($a['id']), 'the first account takes it');
+    same('ann', Admin::Get()['name']);
+    ok(Admin::Is($a['id']) && !Admin::Is('0000000000000000') && !Admin::Vacant());
+    $b = Accounts::Join('bob', null, $head, $secret);
+    ok(!Admin::Claim($b['id']), 'the place is taken');
+    same(['ann' => true, 'bob' => false], array_column(Accounts::All(), 'admin', 'name'));
+    same('bob', Admin::Set('Bob')['name'], 'named by hand, whatever the case');
+    same(['ann' => false, 'bob' => true], array_column(Accounts::All(), 'admin', 'name'));
+    rejected(fn() => Admin::Set('nobody'), 'no account called nobody');
+    Accounts::Remove('bob');
+    same(null, Admin::Get(), 'the admin removed: there is none');
+    ok(Admin::Vacant() && Admin::Claim($a['id']), 'and the place can be taken again');
+    Admin::Clear();
+    same(null, Admin::Get());
+    // The admin's vault at setup: made here with the password typed at the terminal, as the page would make it.
+    [$h, $s] = Accounts::VaultFor('a password typed at setup');
+    $scratch = "$tmp/setup-vault";
+    mkdir("$scratch/xe-vault", 0700, true);
+    file_put_contents("$scratch/xe-vault/vault.json", json_encode($h));
+    same(32, strlen(Vault::Open($scratch, 'a password typed at setup')), 'the password opens it');
+    rejected(fn() => Vault::Open($scratch, 'another password'), 'doesn\'t open');
+    $pw = sodium_crypto_pwhash(32, 'a password typed at setup', hex2bin($h['kdf']['salt']), (int)$h['kdf']['ops'], (int)$h['kdf']['mem'], SODIUM_CRYPTO_PWHASH_ALG_ARGON2ID13);
+    same(bin2hex(sodium_crypto_generichash('xe-vault web sign-in v1', $pw, 32)), $s, 'the sign-in secret is the page\'s formula');
+    same([], glob(sys_get_temp_dir() . '/xe-vault-setup-*') ?: [], 'the scratch folder is gone');
+    rejected(fn() => Accounts::VaultFor('short'), 'at least 10');
+    $c = Accounts::Create('carol', $h, $s);
+    same($c['id'], Accounts::Login('carol', $s)['id'], 'the account made at setup signs in');
+    same(1, count(array_filter(Accounts::All(), fn($x) => $x['name'] === 'carol')));
+    // Invites waiting: counted, the expired swept (the accounts test left a few behind: cleared first).
+    foreach (glob(Config::Dir('invites') . '/*') ?: [] as $f)
+        unlink($f);
+    same(0, Accounts::Invites());
+    Accounts::Invite(2);
+    $old = Accounts::Invite(1);
+    same(2, Accounts::Invites());
+    Clock::$now += 86400 + 1;
+    same(1, Accounts::Invites());
+    rejected(fn() => Accounts::InviteOf($old), 'isn\'t one of this server\'s');
+    Clock::$now = strtotime('2026-12-20 10:00:00 UTC');
+    Accounts::Remove('ann');
+    Accounts::Remove('carol');
+    foreach (glob(Config::Dir('invites') . '/*') ?: [] as $f)
+        unlink($f);
+    web_config();
+});
+
 test('limits: after five misses a key waits, longer each time; a success clears it', function () {
     Limits::Check('name:x');
     for ($i = 0; $i < 5; $i++)
@@ -163,7 +229,8 @@ test('limits: after five misses a key waits, longer each time; a success clears 
     Clock::$now = strtotime('2026-12-20 10:00:00 UTC');
 });
 
-test('the web routes on php -S: join, sign in, the vault behind the session, the quota, a new password, out', function () use ($tmp) {
+test('the web routes on php -S: join, sign in, the vault behind the session, the quota, the admin\'s, a new password, out', function () use ($tmp) {
+    web_config();
     $sock = stream_socket_server('tcp://127.0.0.1:0');
     $port = (int)substr(stream_socket_get_name($sock, false), strrpos(stream_socket_get_name($sock, false), ':') + 1);
     fclose($sock);
@@ -221,7 +288,7 @@ test('the web routes on php -S: join, sign in, the vault behind the session, the
         [$status] = $call('GET', '/index.php', null, []);
         same(404, $status);
         [$status, $d] = $call('GET', '/api/me', null, []);
-        same([200, null, 'invite'], [$status, $d['name'], $d['signup']]);
+        same([200, null, false, 'invite', false], [$status, $d['name'], $d['admin'], $d['signup'], $d['firstAdmin']]);
         // Not from the page: no header, another origin, another site.
         [$status] = $call('POST', '/api/kdf', ['name' => 'x'], []);
         same(403, $status, 'no header');
@@ -246,7 +313,7 @@ test('the web routes on php -S: join, sign in, the vault behind the session, the
         [$status, $d] = $call('POST', '/api/join', ['name' => 'jeff', 'head' => $head, 'secret' => $secret]);
         same([422, 'An invite code is needed to make an account on this server.'], [$status, $d['error']]);
         [$status, $d] = $call('POST', '/api/join', ['name' => 'jeff', 'code' => $code, 'head' => $head, 'secret' => $secret]);
-        same([200, 'jeff'], [$status, $d['name']], json_encode($d));
+        same([200, 'jeff', false], [$status, $d['name'], $d['admin']], json_encode($d));
         ok(isset($jars['a']['xv']) && strlen($jars['a']['xv']) === 64, 'a session cookie: ' . json_encode($jars['a']));
         [$status, $d] = $call('GET', '/api/me');
         same('jeff', $d['name']);
@@ -283,6 +350,51 @@ test('the web routes on php -S: join, sign in, the vault behind the session, the
         same(200, $status);
         [$status, $d] = $call('POST', '/api/items');
         same(['file-aaaaaaaaaaaa', 'file-cccccccccccc', 'passwords'], array_column($d['items'], 'name'));
+        // The admin's routes: for the admin alone; the rule written to the config; an invite that joins someone; an account removed, not the admin's own.
+        [$status, $d] = $call('POST', '/api/admin');
+        same([403, 'Only the server\'s admin can do that.'], [$status, $d['error']]);
+        Admin::Set('jeff');
+        [$status, $d] = $call('POST', '/api/admin');
+        same(200, $status, json_encode($d));
+        same(['jeff', 'invite', ['jeff'], [true], 0, 200000], [$d['admin'], $d['signup'], array_column($d['accounts'], 'name'), array_column($d['accounts'], 'admin'), $d['invites'], $d['quota']]);
+        [$status, $d] = $call('GET', '/api/me', null, []);
+        same([true, 'jeff'], [$d['admin'], $d['name']]);
+        [$status, $d] = $call('POST', '/api/admin/invite', ['days' => 3]);
+        same(200, $status, json_encode($d));
+        ok(preg_match('~^[A-Za-z0-9_-]{16}$~', $d['code']) === 1 && $d['days'] === 3, json_encode($d));
+        $invite = $d['code'];
+        [$status, $d] = $call('POST', '/api/admin');
+        same(1, $d['invites']);
+        [$status, $d] = $call('POST', '/api/admin/signup', ['rule' => 'sometimes']);
+        same(422, $status);
+        [$status, $d] = $call('POST', '/api/admin/signup', ['rule' => 'off']);
+        same([200, 'off'], [$status, $d['signup']]);
+        Config::Reset();
+        same(['off', 4], [Config::Get()['signup'], Config::Get()['max_items']], 'written to the config file, the rest kept');
+        [$status, $d] = $call('GET', '/api/me', null, []);
+        same('off', $d['signup']);
+        [$head3, , $secret3] = vault_for(PW);
+        [$status, $d] = $call('POST', '/api/join', ['name' => 'kim', 'code' => $invite, 'head' => $head3, 'secret' => $secret3], ['X-Xe-Vault: 1'], 'application/json', 'b');
+        same(422, $status, 'off is off, code or not');
+        [$status, $d] = $call('POST', '/api/admin/signup', ['rule' => 'invite']);
+        same(200, $status);
+        [$status, $d] = $call('POST', '/api/join', ['name' => 'kim', 'code' => $invite, 'head' => $head3, 'secret' => $secret3], ['X-Xe-Vault: 1'], 'application/json', 'b');
+        same([200, 'kim', false], [$status, $d['name'], $d['admin']], json_encode($d));
+        [$status, $d] = $call('POST', '/api/admin', null, ['X-Xe-Vault: 1'], 'application/json', 'b');
+        same(403, $status, 'kim is no admin');
+        [$status, $d] = $call('POST', '/api/admin');
+        same([['jeff', 'kim'], 0], [array_column($d['accounts'], 'name'), $d['invites']]);
+        [$status, $d] = $call('POST', '/api/admin/remove', ['name' => 'Jeff']);
+        same(422, $status, 'not the admin\'s own');
+        ok(str_contains($d['error'], 'your own account'), $d['error']);
+        [$status, $d] = $call('POST', '/api/admin/remove', ['name' => 'nobody']);
+        same(422, $status);
+        [$status, $d] = $call('POST', '/api/admin/remove', ['name' => 'kim']);
+        same(200, $status, json_encode($d));
+        [$status, $d] = $call('POST', '/api/head', null, ['X-Xe-Vault: 1'], 'application/json', 'b');
+        same(401, $status, 'kim\'s session is over with the account');
+        $jars['b'] = [];
+        same(['jeff'], array_column(Accounts::All(), 'name'));
         // Sign out, sign in: the wrong secret, then the right one; the misses are counted.
         [$status, $d] = $call('POST', '/api/logout');
         same(200, $status);
@@ -302,7 +414,7 @@ test('the web routes on php -S: join, sign in, the vault behind the session, the
         Limits::Clear('name:jeff');
         Limits::Clear('ip:127.0.0.1');
         [$status, $d] = $call('POST', '/api/login', ['name' => 'Jeff', 'secret' => $secret]);
-        same([200, 'jeff'], [$status, $d['name']], json_encode($d));
+        same([200, 'jeff', true], [$status, $d['name'], $d['admin']], json_encode($d));
         // A second session (another device); a password change from it ends the first.
         [$status, $d] = $call('POST', '/api/login', ['name' => 'jeff', 'secret' => $secret], ['X-Xe-Vault: 1'], 'application/json', 'b');
         same(200, $status);
@@ -332,6 +444,79 @@ test('the web routes on php -S: join, sign in, the vault behind the session, the
         proc_terminate($proc);
         proc_close($proc);
     }
+});
+
+test('the CLI: setup asks who the admin is (--admin, the password piped in with no terminal; or --first-admin) and makes the account; admin, accounts, remove say who it is', function () use ($tmp) {
+    $run = function (array $args, string $stdin = '', string $config = '') use ($tmp): array {
+        $p = proc_open(array_merge(['php', 'web/bin/xevault'], $args), [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, dirname(__DIR__),
+            ['XEVAULT_WEB_CONFIG' => $config ?: "$tmp/cli/config.php", 'PATH' => getenv('PATH'), 'HOME' => "$tmp/cli"]);
+        fwrite($pipes[0], $stdin);
+        fclose($pipes[0]);
+        $out = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+        return [proc_close($p), $out];
+    };
+    @mkdir("$tmp/cli", 0700, true);
+    [$code, $out] = $run(['setup', '--http', "--data=$tmp/cli/data"]);
+    same(1, $code, $out);
+    ok(str_contains($out, '--admin=<name>') && str_contains($out, '--first-admin'), $out);
+    ok(!is_file("$tmp/cli/config.php"), 'nothing written');
+    [$code, $out] = $run(['setup', '--http', "--data=$tmp/cli/data", '--admin=ann', '--first-admin']);
+    same(1, $code);
+    ok(str_contains($out, 'not both'), $out);
+    [$code, $out] = $run(['setup', '--http', "--data=$tmp/cli/data", '--admin=ann']);
+    same(1, $code);
+    ok(str_contains($out, 'read from stdin'), $out);
+    [$code, $out] = $run(['setup', '--http', "--data=$tmp/cli/data", '--admin=ann'], "short\n");
+    same(1, $code);
+    ok(str_contains($out, 'at least 10'), $out);
+    [$code, $out] = $run(['setup', '--http', "--data=$tmp/cli/data", '--admin=a b'], PW . "\n");
+    same(1, $code);
+    ok(str_contains($out, 'A name is'), $out);
+    ok(!is_file("$tmp/cli/config.php"), 'still nothing written');
+    [$code, $out] = $run(['setup', '--http', '--signup=open', "--data=$tmp/cli/data", '--admin=Ann'], PW . "\n");
+    same(0, $code, $out);
+    ok(str_contains($out, "The admin's account: ann") && str_contains($out, 'Server'), $out);
+    $c = require "$tmp/cli/config.php";
+    same([false, 'open', false], [$c['https'], $c['signup'], $c['first_admin']]);
+    ok(is_file("$tmp/cli/data/admin") && is_file("$tmp/cli/data/.htaccess"));
+    [$code, $out] = $run(['setup', '--http', "--data=$tmp/cli/data", '--admin=ann'], PW . "\n");
+    same(1, $code);
+    ok(str_contains($out, 'there already'), $out);
+    [$code, $out] = $run(['admin']);
+    same(0, $code);
+    ok(str_contains($out, 'The admin is ann'), $out);
+    [$code, $out] = $run(['accounts']);
+    ok(str_contains($out, 'ann') && str_contains($out, '(the admin)'), $out);
+    // The account made at setup signs in with the page's formula (the real Argon2id costs: a moment).
+    putenv("XEVAULT_WEB_CONFIG=$tmp/cli/config.php");
+    Config::Reset();
+    $k = Accounts::Kdf('ann');
+    same([3, 128 * 1024 * 1024], [$k['ops'], $k['mem']], 'the costs the page uses');
+    $pw = sodium_crypto_pwhash(32, PW, hex2bin($k['salt']), $k['ops'], $k['mem'], SODIUM_CRYPTO_PWHASH_ALG_ARGON2ID13);
+    same('ann', Accounts::Login('ann', bin2hex(sodium_crypto_generichash('xe-vault web sign-in v1', $pw, 32)))['name']);
+    ok(Admin::Is(Accounts::ByName('ann')['id']));
+    putenv("XEVAULT_WEB_CONFIG=$tmp/config.php");
+    Config::Reset();
+    [$code, $out] = $run(['remove', 'ann', '--yes']);
+    same(0, $code, $out);
+    ok(str_contains($out, 'That was the admin'), $out);
+    [$code, $out] = $run(['admin']);
+    ok(str_contains($out, 'No admin:'), $out);
+    [$code, $out] = $run(['admin', 'ann']);
+    same(1, $code);
+    ok(str_contains($out, 'no account called ann'), $out);
+    // --first-admin: no account now, the config says so; the folder for the config is made.
+    [$code, $out] = $run(['setup', '--http', '--signup=open', "--data=$tmp/cli2/data", '--first-admin'], '', "$tmp/cli2/config.php");
+    same(0, $code, $out);
+    ok(str_contains($out, 'first account made on the page becomes it'), $out);
+    $c = require "$tmp/cli2/config.php";
+    same([true, 'open'], [$c['first_admin'], $c['signup']]);
+    [$code, $out] = $run(['admin'], '', "$tmp/cli2/config.php");
+    ok(str_contains($out, 'No admin yet'), $out);
+    [$code, $out] = $run(['accounts'], '', "$tmp/cli2/config.php");
+    ok(str_contains($out, 'No accounts yet'), $out);
+    [$code, $out] = $run(['help']);
+    ok(str_contains($out, 'admin [<name>]') && str_contains($out, '--first-admin'), $out);
 });
 
 if (!defined('XEVAULT_TESTS_CONTINUE'))

@@ -18,6 +18,7 @@ use XeVault\Items;
  *   <data>/accounts/<id>/xe-vault/            vault.json, README.txt, com.acidtumbleweed.xevault/*.xev (Items)
  *   <data>/names/<name>                       the account's id (a name is taken once)
  *   <data>/invites/<hash of the code>.json    {expires}
+ *   <data>/admin                              the admin's account id (Admin)
  */
 final class Accounts
 {
@@ -97,9 +98,7 @@ final class Accounts
 
     /**
      * A new account from the page: the name chosen, a code when the server's `signup` is `invite` (one given is checked
-     * and used up whatever the rule), its vault's head (the page made it) with a README, its verifier. The name is taken
-     * with an exclusive create and the code with a rename, so two joins can't share either; a join that fails after that
-     * gives both back.
+     * and used up whatever the rule), its vault's head (the page made it), its verifier.
      */
     public static function Join(string $name, ?string $code, mixed $head, string $secret): array
     {
@@ -110,6 +109,18 @@ final class Accounts
         $code = $code === null ? '' : trim($code);
         if ($code === '' && $c['signup'] === 'invite')
             throw new \InvalidArgumentException('An invite code is needed to make an account on this server.');
+        return self::Create($name, $head, $secret, $code);
+    }
+
+    /**
+     * An account, whatever the signup rule: a join's, or the admin's at setup. Its folder gets the head with a README,
+     * account.json the verifier. The name is taken with an exclusive create and a code given is used up with a rename,
+     * so two at once can't share either; one that fails after that gives both back.
+     */
+    public static function Create(string $name, mixed $head, string $secret, string $code = ''): array
+    {
+        $c = Config::Get();
+        $name = self::CheckName($name);
         if ($code !== '')
             self::InviteOf($code);
         if (self::ByName($name) !== null)
@@ -151,6 +162,49 @@ final class Accounts
         if ($taken !== null)
             @unlink($taken);
         return $a;
+    }
+
+    /**
+     * A vault's head and sign-in secret for a password, made on this computer the way the page makes them in the
+     * browser: for the admin's account at setup, with the password typed on the server's own terminal. xe-agent's Vault
+     * makes the vault (the same format) in a scratch folder, which goes; the key is dropped; the password isn't kept.
+     * [$head, $secret]
+     */
+    public static function VaultFor(string $password): array
+    {
+        Vault::CheckPassword($password);
+        $scratch = sys_get_temp_dir() . '/xe-vault-setup-' . bin2hex(random_bytes(6));
+        if (!@mkdir($scratch, 0700, true))
+            throw new \RuntimeException("A scratch folder couldn't be made under " . sys_get_temp_dir() . '.');
+        try
+        {
+            $key = Vault::Create($scratch, $password);
+            sodium_memzero($key);
+            $head = Vault::Head($scratch);
+            $pw = sodium_crypto_pwhash(32, $password, hex2bin($head['kdf']['salt']), (int)$head['kdf']['ops'], (int)$head['kdf']['mem'], SODIUM_CRYPTO_PWHASH_ALG_ARGON2ID13);
+            $secret = bin2hex(sodium_crypto_generichash('xe-vault web sign-in v1', $pw, 32));
+            sodium_memzero($pw);
+            return [$head, $secret];
+        }
+        finally
+        {
+            exec('rm -rf ' . escapeshellarg($scratch));
+        }
+    }
+
+    /** How many invites are waiting to be used (the expired ones are swept on the way). */
+    public static function Invites(): int
+    {
+        $n = 0;
+        foreach (glob(Config::Dir('invites') . '/*.json') ?: [] as $f)
+        {
+            $i = json_decode((string)@file_get_contents($f), true);
+            if (is_array($i) && is_int($i['expires'] ?? null) && $i['expires'] >= Clock::Now())
+                $n++;
+            else
+                @unlink($f);
+        }
+        return $n;
     }
 
     // endregion
@@ -258,17 +312,18 @@ final class Accounts
             throw new \RuntimeException('The vault holds ' . $c['max_items'] . ' items at most on this server.');
     }
 
-    /** Every account, for the admin: [{name, created, seen, bytes, items}], by name. */
+    /** Every account, for the admin: [{name, created, seen, bytes, items, admin}], by name. */
     public static function All(): array
     {
         $out = [];
+        $admin = Admin::Get()['id'] ?? null;
         foreach (glob(Config::Dir('accounts') . '/*/account.json') ?: [] as $f)
         {
             $a = json_decode((string)file_get_contents($f), true);
             if (!is_array($a))
                 continue;
             [$bytes, $items] = self::Usage($a['id']);
-            $out[] = ['name' => $a['name'], 'id' => $a['id'], 'created' => $a['created'], 'seen' => $a['seen'] ?? '', 'bytes' => $bytes, 'items' => $items];
+            $out[] = ['name' => $a['name'], 'created' => $a['created'], 'seen' => $a['seen'] ?? '', 'bytes' => $bytes, 'items' => $items, 'admin' => $a['id'] === $admin];
         }
         usort($out, fn($x, $y) => strcmp($x['name'], $y['name']));
         return $out;
@@ -279,6 +334,8 @@ final class Accounts
     {
         $a = self::ByName($name) ?? throw new \InvalidArgumentException("There's no account called $name.");
         Sessions::EndAll($a['id']);
+        if (Admin::Is($a['id']))
+            Admin::Clear();
         @unlink(Config::Dir('names') . "/{$a['name']}");
         exec('rm -rf ' . escapeshellarg(self::Root($a['id'])));
     }

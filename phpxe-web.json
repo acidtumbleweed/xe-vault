@@ -9,10 +9,11 @@
     },
     "env": { "XEVAULT_WEB_CONFIG": "{local}/config.php" },
     "setup": {
-        "run": ["php web/bin/xevault setup --http --signup=open --data={local}/data"],
+        "run": ["php web/bin/xevault setup --http --signup=open --first-admin --data={local}/data"],
         "makes": "{local}/config.php"
     },
     "commands": {
+        "Who's the admin": "php web/bin/xevault admin",
         "Invite code": "php web/bin/xevault invite",
         "Accounts": "php web/bin/xevault accounts",
         "Sign-ups: anyone": "php web/bin/xevault signup open",

@@ -26,7 +26,15 @@ no npm (Node is needed only to run the JS tests).
   `max_accounts` bounds them; the page learns the rule from `GET /api/me`; each account a folder that is a drive
   vault, `Items` with the account's folder as root; the sign-in verifier = keyed hash (pepper) of the page's
   `loginSecret`, itself a one-way hash of the stretched password: the server never sees the password or the key,
-  and `Kdf()` answers a steady made-up salt for a name that isn't an account), `Sessions.php`
+  and `Kdf()` answers a steady made-up salt for a name that isn't an account), `Admin.php` (the admin: one account,
+  its id in `<data>/admin`; made at `xevault setup`, which asks the name and password at the terminal and makes the
+  vault in PHP with `Accounts::VaultFor` (xe-agent's Vault, the page's sign-in formula: the one place a password
+  touches the server, typed on its own terminal), or named by `xevault admin <name>`, or, when the config says
+  `first_admin` (the local server xe-developer sets up: `setup --first-admin`), the first account made on the page
+  (`Admin::Claim`, an exclusive create); signed in, the admin's `/api/me` says `admin: true`, web.js shows the
+  🛠 Server button and `admin.js` the Server panel: the sign-up rule (`Config::Write` rewrites the config file),
+  invites, the accounts, a removal that isn't the admin's own; the `/api/admin/*` routes answer the admin alone),
+  `Sessions.php`
   (HttpOnly Secure SameSite=Strict `__Host-` cookie, idle 30 min / 12 h, ended on lock and, for other devices, on a
   password change), `Limits.php` (five free misses, then 1, 2, 4… 60 minutes, per name and per address; `Wait` →
   429), `Config.php` (web/config.php, never committed; `XEVAULT_WEB_CONFIG` for tests; the data folder must be
@@ -39,8 +47,9 @@ no npm (Node is needed only to run the JS tests).
   `max_items`) is checked before a write. web/README.md has the Hostinger steps; keep it true. `phpxe-web.json` (the
   root) declares this web side for the tools, the way phpxe-desktop.json declares the desktop app: docroot
   web/public, entry, `env` XEVAULT_WEB_CONFIG under `{local}` = .phpxe-web/ (gitignored), `setup` = `xevault setup
-  --http --signup=open` once (`makes` the config: a local server anyone at the keyboard may make accounts on),
-  `commands` = the admin's (`invite`, `accounts`, `signup …`) as buttons in xe-developer, run with that env. xe-developer's 🌐 Serve reads it; phpxe-desktop never does (its manifest refuses
+  --http --signup=open --first-admin` once (`makes` the config: a local server anyone at the keyboard may make
+  accounts on, and the first account made is the admin), `commands` = the admin's (`admin`, `invite`, `accounts`,
+  `signup …`) as buttons in xe-developer, run with that env. xe-developer's 🌐 Serve reads it; phpxe-desktop never does (its manifest refuses
   unknown keys, which is why it's a file of its own), and the desktop build excludes it.
 
 - **The vault format and crypto are xe-agent's.** `public/js/format.js` is that format in libsodium.js (Argon2id →
@@ -97,7 +106,8 @@ no npm (Node is needed only to run the JS tests).
   "Working on it" + Playwright (two fake drives; seed through `import('/js/store.js')`, the page's own instance,
   never through PHP; a drop is a dispatched `drop` event with a DataTransfer; a download is Playwright's download
   event; a stale save is a second page on the same drive; the web: php -S web/public/index.php with a config made
-  by `xevault setup --http`, an invite from the CLI, joining through /join/<token>, a phone viewport too). Releases
+  by `xevault setup --http --signup=open --first-admin`, the first account the admin, its Server panel, an invite
+  from it, joining through /join/<token>, a phone viewport too; `setup`'s terminal prompt on a pty). Releases
   as xe-agent's: tag `v<version>` = phpxe-desktop.json's version; signed with PHPXE_SIGNING_KEY, packed (bin/,
   tests/ and web/ are excluded: the web is deployed from the repository, web/README.md).
 - Next (not built): a mobile pass on app.css (the window is usable on a phone but laid out for a desktop), a PWA

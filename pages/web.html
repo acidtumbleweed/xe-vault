@@ -18,4 +18,43 @@
 </div>
 
 <vault-app />
+
+<!-- The admin's Server panel (js/admin.js): the web only, shown to the server's admin. -->
+<div class="modal" data-server-dialog hidden>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="server-title">
+        <header>
+            <h2 id="server-title">This server</h2>
+            <button type="button" class="close" data-close aria-label="Close">✕</button>
+        </header>
+        <div class="dialog-body">
+            <p class="small muted" data-server-lead></p>
+            <fieldset class="server-rule" data-server-rule>
+                <legend>Who may make an account</legend>
+                <label><input type="radio" name="signup" value="invite"> Someone with an invite code</label>
+                <label><input type="radio" name="signup" value="open"> Anyone who finds the page</label>
+                <label><input type="radio" name="signup" value="off"> Nobody, for now (sign-ins go on)</label>
+            </fieldset>
+            <section class="server-section">
+                <h3>Invite codes</h3>
+                <p class="small muted">A code makes one account and is good for 7 days. Give the person the code to type on the sign-in page's "Create an account", or the link, which fills it in. They choose their own name and password; their vault is made in their browser.</p>
+                <div class="buttons"><span class="grow small muted" data-server-invites></span><button type="button" data-server-invite>New invite code</button></div>
+                <div class="server-code" data-server-code hidden>
+                    <code data-server-code-text></code>
+                    <button type="button" class="small" data-server-copy-code>Copy code</button>
+                    <button type="button" class="small" data-server-copy-link>Copy link</button>
+                </div>
+            </section>
+            <section class="server-section">
+                <h3>Accounts</h3>
+                <p class="small muted">What the server can see of each: when it was made, when it last signed in, how much its vault takes. Not what's in it.</p>
+                <div class="server-accounts" data-server-accounts></div>
+            </section>
+            <p class="small bad-text" data-server-error></p>
+        </div>
+        <footer>
+            <span class="small muted">The same on the server: php web/bin/xevault</span>
+            <button type="button" data-close>Close</button>
+        </footer>
+    </div>
+</div>
 </layout>

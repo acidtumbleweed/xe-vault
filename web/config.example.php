@@ -12,6 +12,10 @@ return [
     // account each), 'open' (anyone who finds the page: your own computer, or a server for people you trust), 'off'
     // (nobody, until you say otherwise). `php web/bin/xevault signup <rule>` changes it.
     'signup' => 'invite',
+    // The admin is an account (its id is in <data>/admin): `php web/bin/xevault setup` makes it, `xevault admin <name>`
+    // names another. true here makes the first account made on the page the admin, while there's none: only for a
+    // server on your own computer (xe-developer's Serve), never one strangers can reach.
+    'first_admin' => false,
     // The most accounts this server takes, the most each account's vault may hold (bytes), and the most items (files + the passwords).
     'max_accounts' => 100,
     'quota' => 256 * 1024 * 1024,

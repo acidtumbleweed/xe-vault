@@ -1,12 +1,14 @@
 // xe-vault's page on the web (web/public/index.php): sign in with a name and the vault's password, or make an account
 // (a name, a password, and an invite code when the server's signup rule is `invite`: typed, or filled in by a
-// /join/<code> link); app.js is the window once the vault is open. The password is stretched here (Argon2id), the key
-// opened here, and the server gets only a one-way sign-in secret and sealed items (backend-web.js); it can't open anything.
+// /join/<code> link); app.js is the window once the vault is open, and admin.js the Server panel the admin gets in it.
+// The password is stretched here (Argon2id), the key opened here, and the server gets only a one-way sign-in secret and
+// sealed items (backend-web.js); it can't open anything.
 
 import { store } from './store.js';
 import { backend } from './backend-web.js';
 import * as fmt from './format.js';
-import { ui, qs, qsa } from './app.js';
+import { ui, qs, qsa, toast } from './app.js';
+import { wireServer } from './admin.js';
 
 store.backend = backend;
 const form = qs('[data-signin]');
@@ -17,6 +19,8 @@ const tick = () => new Promise((r) => setTimeout(r, 30));
 let creating = false;
 /** The server's rule for new accounts: open | invite | off, null until asked. */
 let signup = null;
+/** Whether the first account made becomes the server's admin (the config's first_admin, and none yet). */
+let firstAdmin = false;
 
 function draw() {
   qsa('[data-new]').forEach((el) => { el.hidden = !creating; });
@@ -24,8 +28,9 @@ function draw() {
   qs('[data-go]').textContent = creating ? 'Make my vault' : 'Sign in';
   qs('[data-pw]').setAttribute('autocomplete', creating ? 'new-password' : 'current-password');
   const choose = 'choose a name and a password for your vault: it\'s stretched in this browser and opens the vault here; the server never sees it.';
+  const first = firstAdmin ? ' This server has no admin yet: the first account made becomes it.' : '';
   qs('[data-lead]').textContent = creating
-    ? (signup === 'open' ? 'C' + choose.slice(1) : `Type the invite code you were given, then ${choose}`)
+    ? (signup === 'open' ? 'C' + choose.slice(1) : `Type the invite code you were given, then ${choose}`) + first
     : 'Your passwords and files, encrypted in this browser before they go anywhere. Sign in to open your vault.';
   qs('[data-switch]').hidden = signup === null || signup === 'off';
   qs('[data-toggle]').textContent = creating ? 'I have an account: sign in' : 'New here? Create an account';
@@ -39,7 +44,11 @@ function focusFirst() {
 
 async function start() {
   const m = /^\/join\/([A-Za-z0-9_-]{16,})\/?$/.exec(location.pathname);
-  try { signup = (await backend.me()).signup ?? 'invite'; } catch { signup = 'invite'; }
+  try {
+    const me = await backend.me();
+    signup = me.signup ?? 'invite';
+    firstAdmin = me.firstAdmin === true;
+  } catch { signup = 'invite'; }
   if (m) {
     history.replaceState(null, '', '/');
     if (signup === 'off') {
@@ -103,10 +112,13 @@ form.addEventListener('submit', async (e) => {
     }
     const created = creating;
     creating = false;
+    firstAdmin = firstAdmin && !who.admin;
     form.reset();
     note.hidden = true;
     draw();
-    ui.opened({ name: who.name, path: location.host, drive: false, where: 'the server' }, r, created);
+    ui.opened({ name: who.name, path: location.host, drive: false, where: 'the server' }, r, created && !who.admin);
+    qs('[data-server]').hidden = !who.admin;
+    if (created && who.admin) toast('Your vault is ready, and you\'re this server\'s admin: 🛠 Server, in the sidebar, has its settings.');
   } catch (e2) {
     err.textContent = e2.message;
     const at = /name/i.test(e2.message) && creating ? qs('[data-name]') : /invite/i.test(e2.message) ? qs('[data-code]') : qs('[data-pw]');
@@ -121,8 +133,10 @@ form.addEventListener('submit', async (e) => {
 ui.onlock = () => {
   backend.logout();
   creating = false;
+  qs('[data-server]').hidden = true;
   draw();
   setTimeout(focusFirst, 50);
 };
 
+wireServer();
 start();
