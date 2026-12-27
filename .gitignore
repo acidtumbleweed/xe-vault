@@ -4,3 +4,5 @@
 /dist/
 /web/config.php
 /.phpxe-web/
+/web/deploy.php
+/.deploy-last.json

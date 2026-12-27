@@ -85,9 +85,10 @@ written. Accounts are also made on the sign-in page, with an invite code from th
 is set open. **Sync from the drive**, signed in, brings what's newer on a drive into the account (the other
 direction is the desktop app's **Sync with the web**). Settings shows the drives that open the account and lets you
 name an account made for a drive.
-[web/README.md](web/README.md) has what the server knows and doesn't, and the steps to put it on Hostinger or any
-PHP host (clone outside the web root, `composer install --no-dev && composer build`, `php web/bin/xevault setup`,
-`docroot`, `invite`).
+On a phone the sidebar is a top bar (the search, the categories as chips, the rest under ☰), so the list gets the
+screen. [web/README.md](web/README.md) has what the server knows and doesn't, and how it goes on Hostinger or any PHP
+host: `php web/bin/deploy` from your computer (`--setup`, `--install`, an update, `--check`, `--rollback`, all over
+SSH, the same shape as the other sites' deploy scripts), or the same steps by hand.
 
 What it doesn't do yet: import and export of the passwords themselves, several vaults at once, filling passwords into
 a browser, looking at a file inside the window, syncing by itself (every sync is a click), writing a drive from a
@@ -141,8 +142,8 @@ file (`.github/workflows/release.yml`, `bin/release.sh`).
 | `public/js/device.js`, `sync.js` | A drive's identity for a web server (a signing key from its vault key; the account's key sealed for it), and the sync of two sides (a drive, an account; files across, documents merged). |
 | `pages/index.html`, `pages/web.html`, `components/` | The two pages (the drives' lock screen, the web's sign-in) around the one window (`vault-app.html`); phpxe templates → `build/`. |
 | `public/js/app.js`, `vault.js`, `web.js`, `admin.js`, `public/app.css` | The window: categories, passwords, files (adding, dropping, saving a copy), the copy-to-another-drive dialog, locking by itself; the desktop's lock screen and its Sync with the web; the web's sign-in (a name, or a drive opened in the browser), the optional account from a drive, Sync from the drive and the account's settings; the web admin's Server panel. |
-| `web/` | The web server: front controller, accounts, sessions, limits, the admin's commands, its README. |
+| `web/` | The web server: front controller, accounts, sessions, limits, the admin's commands (`web/bin/xevault`), the deploy script (`web/bin/deploy`, settings in git-ignored `web/deploy.php`; `web/deploy.example.php`), its README. |
 | `phpxe-web.json` | The web side declared for the tools (xe-developer's Serve): its docroot, front controller, environment, one-time setup and the admin's commands. |
 | `public/vendor/` | libsodium.js (the sumo build), vendored. |
-| `tests/run.php`, `tests/web.php`, `tests/js/` | The tests: PHP (the store, the routes, the web server: accounts, the admin, drives, token mode) and JavaScript (format, document and its merge, a drive's identity, PHP ↔ JS). |
+| `tests/run.php`, `tests/web.php`, `tests/deploy.php`, `tests/js/` | The tests: PHP (the store, the routes, the web server: accounts, the admin, drives, token mode; the deploy script's server side in a temp clone) and JavaScript (format, document and its merge, a drive's identity, PHP ↔ JS). |
 | `bin/release.sh`, `bin/vendor-sodium.sh`, `.github/workflows/` | Releases, updating libsodium.js, and the pull request that follows a new phpxe. |

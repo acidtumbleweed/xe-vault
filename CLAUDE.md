@@ -49,7 +49,22 @@ no npm (Node is needed only to run the JS tests).
   controller; POSTs need the page's header and `Sec-Fetch-Site`/`Origin` from this site. A password change goes
   through `store.changePassword` → `putHead` with `{old, new}` secrets (`Accounts::ChangePassword` checks the old,
   writes the head, then the verifier, and puts the head back if that fails). Quota per account (`quota`,
-  `max_items`) is checked before a write. web/README.md has the Hostinger steps; keep it true. `phpxe-web.json` (the
+  `max_items`) is checked before a write. web/README.md has the Hostinger steps; keep it true. **`web/bin/deploy`**
+  is the deploy script, the other sites' `bin/deploy.php` pattern without their database half: it runs on your
+  computer, settings in git-ignored `web/deploy.php` (`--setup` asks, after one SSH look at the server (`DeployProbe`:
+  `HOME`, the plain php's version, every `/opt/alt/php8*` and for each `SODIUM=<php>=yes|flag|no` (`flag` = sodium
+  loads only with `-d extension=sodium`, and the saved `php` command then carries it: Hostinger's command-line PHPs
+  don't load it by themselves), the domains, what each public_html's index.php points at, copies of the app by
+  `web/bin/xevault` and each one's data folder from its config)), sends its own text over SSH (`php -- --here …` on
+  stdin, `DeployRemote`, which streams the lines and reads one `XEVAULT-RESULT {json}` line back). `--install` = the
+  clone step, a deploy with `--installing` (strays in the web root moved to `public_html.old-<date>`, never deleted),
+  `xevault setup` over `ssh -t` (the password typed on the server), the checks; a deploy = tracked changes on the
+  server refused, ff-only merge, Composer under the chosen PHP, the pages built into build.next then swapped, the
+  pointer (`DeployPointer`: index.php requiring this app's web/public/index.php, plus .htaccess), config 0600 / data
+  0700, the server checks (`DeployServerChecks`), then from outside (`DeployHttpChecks`: the page, CSP, HSTS, the
+  http→https redirect, /api/me (open sign-ups and no admin are warnings), no-cache on /js/app.js, private paths not
+  served); `.deploy-last.json` in the app folder is what `--rollback` reads. No PHP 8-only syntax in it (an old server
+  PHP must be able to say which PHP to use). `phpxe-web.json` (the
   root) declares this web side for the tools, the way phpxe-desktop.json declares the desktop app: docroot
   web/public, entry, `env` XEVAULT_WEB_CONFIG under `{local}` = .phpxe-web/ (gitignored), `setup` = `xevault setup
   --http --signup=open --first-admin` once (`makes` the config: a local server anyone at the keyboard may make
@@ -57,6 +72,13 @@ no npm (Node is needed only to run the JS tests).
   `signup …`) as buttons in xe-developer, run with that env. xe-developer's 🌐 Serve reads it; phpxe-desktop never does (its manifest refuses
   unknown keys, which is why it's a file of its own), and the desktop build excludes it.
 
+- **On a phone** (app.css, `max-width: 640px`) the sidebar is a top bar, so the list gets the screen: the brand
+  row (`.side-top`: brand, the drive line, ☁ Account, ☰ `[data-side-menu]`), the search, and the categories as a
+  strip of chips (`.cats` in a row, scrolling sideways); the foot's buttons and the saved line drop down from ☰
+  (`setMenu()` in app.js: `.side.menu-open`; closed by a tap on one of them, on the list, Escape, or lock). One
+  markup: on a desktop `.side-top` is `display: contents` and ☁ Account sits just above the foot by `order`. Entry
+  rows under 860px keep ✎ on the title row (the username and password rows under it). The e2e taps a foot button
+  through `tap()`, which opens the menu first.
 - **The vault format and crypto are xe-agent's.** `public/js/format.js` is that format in libsodium.js (Argon2id →
   XSalsa20-Poly1305 for the key in vault.json, XChaCha20-Poly1305 with the facts line as AD for items, byte for
   byte what xe-agent's PHP writes), and `lib/Vault.php` is a verbatim copy of xe-agent's `src/Vault.php`
@@ -155,7 +177,11 @@ no npm (Node is needed only to run the JS tests).
 - **Drives** = `Vault::Drives()` (mounts under /run/media and /media); the page polls `/api/drives` every 3 s, on
   the lock screen to list them and, unlocked, to lock when its drive is gone. Outside phpxe-desktop
   `XEVAULT_DRIVES=<folder>` makes each folder in `<folder>/run/media/you/` a drive (tests, Playwright).
-- Tests (must stay green): `composer test` = tests/run.php (the file store on fake drives, the routes on php -S)
+- Tests (must stay green): `composer test` = tests/run.php (the file store on fake drives, the routes on php -S,
+  then tests/web.php and tests/deploy.php: the deploy script's pieces against a fake server and a fake site, and its
+  server side for real in a temp clone from a bare origin (clone, the first deploy with the pointer and a stray moved
+  aside, the setup, --check, a commit seen by --dry-run, a changed file refused, the deploy, --rollback) with ssh
+  replaced by `sh -c` (`$GLOBALS['deployLocalShell']`) and Composer offline on a copied vendor/)
   then `node --test tests/js/*.test.mjs` (format, document and its merge, device, sync (in-memory backends with
   409s, both ways with different keys and one way from picked Files: it caught a reseal that zeroed a file's bytes
   before sealing), and compat: PHP's Vault and the JS open each other's
@@ -177,7 +203,8 @@ no npm (Node is needed only to run the JS tests).
   Releases
   as xe-agent's: tag `v<version>` = phpxe-desktop.json's version; signed with PHPXE_SIGNING_KEY, packed (bin/,
   tests/ and web/ are excluded: the web is deployed from the repository, web/README.md).
-- Next (not built): a mobile pass on app.css (the window is usable on a phone but laid out for a desktop), a PWA
+- Next (not built): more of the phone pass (the sidebar is a top bar; dialogs and the entry rows could be tighter
+  still), a PWA
   manifest, a sync that runs by itself (every sync is a click), writing the drive from a browser (a `readwrite`
   handle where the File System Access API exists would let the web page be a full client of the drive, and sync
   it both ways without the desktop app), and a second factor for sign-in. Keep the core

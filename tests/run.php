@@ -282,6 +282,7 @@ test('the routes on php -S: the header, the head, the items, stale, reading and 
 
 define('XEVAULT_TESTS_CONTINUE', true);
 require __DIR__ . '/web.php';
+require __DIR__ . '/deploy.php';
 
 echo "\n$passed passed, $failed failed\n";
 exit($failed ? 1 : 0);

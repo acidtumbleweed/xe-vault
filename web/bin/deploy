@@ -1,0 +1,1343 @@
+#!/usr/bin/env php
+<?php
+/**
+ * Put xe-vault's web side on shared hosting (Hostinger Web/Cloud, or any host with SSH, git and Composer) and keep it up
+ * to date, from your own computer. Settings: web/deploy.php (git-ignored; --setup writes it; nothing secret in it).
+ *
+ *   php web/bin/deploy --setup      a few questions (it looks at the server to suggest the answers) → web/deploy.php;
+ *                                   the first run without that file starts here too
+ *   php web/bin/deploy --install    the first install: the copy of the app (git clone), its packages and pages, the
+ *                                   domain's web root pointed at it, then the setup, which asks your name and the
+ *                                   vault's password on the server's own terminal; checks last
+ *   php web/bin/deploy              an update: pull origin/main, packages, pages, the web root's pointer looked at,
+ *                                   then checks on the server and from outside
+ *   php web/bin/deploy --dry-run    what would come in (the commits and the files); changes nothing
+ *   php web/bin/deploy --check      check the live site: on the server (PHP, the code, the config, the data folder, the
+ *                                   web root) and from outside (the page, HTTPS, the headers, nothing private served)
+ *   php web/bin/deploy --rollback   the code as it was before the last deploy (the vaults aren't touched: the data
+ *                                   folder is outside the app)
+ *
+ * Options: --branch=NAME, --config=FILE (another server's settings), --repo=owner/name (--install, when this clone's
+ * origin isn't the repository the server should clone), --verbose (SSH says what it's doing)
+ *
+ * The script sends ITS OWN copy to the server over SSH (`php -- --here …` on stdin), so the server never runs an older
+ * one. On the server itself: php web/bin/deploy --here --dir=/home/u123456789/xe-vault --data=… --public=…
+ *
+ * No password passes through here: the admin's is typed at `xevault setup`, in an SSH terminal on the server, where it
+ * is stretched and forgotten (web/README.md). Guide: web/README.md.
+ *
+ * (No PHP 8-only syntax, so an old PHP on the server can still read it and say which PHP to use.)
+ */
+declare(strict_types=1);
+
+const DEPLOY_MIN_PHP = 80200;
+/** A file only this app has: where it is, the app is. */
+const DEPLOY_MARKER = 'web/bin/xevault';
+/** Where the last deploy is noted (in the app's folder; git-ignored), for --rollback. */
+const DEPLOY_LAST = '.deploy-last.json';
+/** Paths that must never be served: a 200 for any of them means more than the pointer index.php is on the web. */
+const DEPLOY_PRIVATE = ['web/config.php', 'config.php', 'web/deploy.php', 'composer.json', 'vendor/autoload.php', 'build/web.php',
+    '.git/config', '.deploy-last.json', 'web/bin/xevault', 'xe-vault-data/'];
+/** What may sit in the web root beside the pointer (Hostinger's certificate checks, the web server's own log). */
+const DEPLOY_ROOT_OK = ['index.php', '.htaccess', '.well-known', 'error_log'];
+const DEPLOY_DEFAULTS = ['port' => 65002, 'php' => 'php', 'branch' => 'main', 'url' => '', 'data' => '', 'public' => ''];
+const DEPLOY_SETTINGS = ['ssh', 'port', 'dir', 'data', 'public', 'url', 'php', 'branch'];
+const DEPLOY_RESULT = 'XEVAULT-RESULT ';
+
+$GLOBALS['deployWaitHint'] = 15;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------------------------------------------
+
+function DeploySay(string $s)
+{
+    echo "\n==> $s\n";
+}
+
+function DeployLine(string $s)
+{
+    echo "    $s\n";
+}
+
+/** Errors go to stderr; in the tests (the lib is required, nothing runs) they join the output so they can be read. */
+function DeployErr(string $s)
+{
+    if (defined('XEVAULT_DEPLOY_LIB'))
+        echo "!!  $s\n";
+    else
+        fwrite(STDERR, "!!  $s\n");
+}
+
+/** --name=value and --flag; anything else is ignored. */
+function DeployArgs(array $argv): array
+{
+    $o = [];
+    foreach (array_slice($argv, 1) as $a)
+    {
+        if (preg_match('/^--([a-z][a-z-]*)(?:=(.*))?$/s', $a, $m))
+            $o[$m[1]] = isset($m[2]) ? $m[2] : true;
+    }
+    return $o;
+}
+
+/**
+ * An SSH login however it's pasted: user@host, "user, host" / "user host" (hPanel shows them apart), or Hostinger's whole
+ * "ssh -p 65002 user@host" (its port comes along). [login, port or null]
+ */
+function DeploySshAnswer(string $a): array
+{
+    $a = trim($a);
+    $port = preg_match('/(?:^|\s)-p\s*(\d{1,5})\b/', $a, $m) ? (int)$m[1] : null;
+    if (preg_match('/([A-Za-z0-9._-]+@[A-Za-z0-9.-]+)/', $a, $m))
+        return [$m[1], $port];
+    $words = preg_split('/[\s,;]+/', $a, -1, PREG_SPLIT_NO_EMPTY);
+    $host = null;
+    $user = null;
+    foreach ($words as $w)
+    {
+        if (preg_match('/^(.+):(\d{1,5})$/', $w, $m) && (filter_var($m[1], FILTER_VALIDATE_IP) || strpos($m[1], '.') !== false))
+        {
+            $w = $m[1];
+            $port = (int)$m[2];
+        }
+        if (filter_var($w, FILTER_VALIDATE_IP) || preg_match('/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/', $w))
+            $host = $host !== null ? $host : $w;
+        elseif (preg_match('/^[A-Za-z0-9._-]+$/', $w) && $w !== 'ssh')
+            $user = $user !== null ? $user : $w;
+    }
+    return [$user !== null && $host !== null ? "$user@$host" : $a, $port];
+}
+
+/** Inside $parent (or the same folder)? Both full paths. */
+function DeployUnder(string $path, string $parent): bool
+{
+    return $parent !== '' && (rtrim($path, '/') === rtrim($parent, '/') || strpos(rtrim($path, '/') . '/', rtrim($parent, '/') . '/') === 0);
+}
+
+/** The settings with defaults, and what's wrong with them. */
+function DeploySettings(array $c): array
+{
+    $c += DEPLOY_DEFAULTS;
+    $p = [];
+    if (!preg_match('/^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$/', (string)($c['ssh'] ?? '')))
+        $p[] = 'ssh: the server as user@host, e.g. u123456789@123.45.67.89 (hPanel → Advanced → SSH Access).';
+    if (!is_int($c['port']) || $c['port'] < 1 || $c['port'] > 65535)
+        $p[] = 'port: a number (Hostinger: 65002).';
+    $paths = ['dir' => "the app's folder on the server, a full path outside every web root, such as /home/u123456789/xe-vault",
+        'data' => 'the data folder (every vault, encrypted), a full path outside every web root, such as /home/u123456789/xe-vault-data',
+        'public' => "the domain's web root, a full path such as /home/u123456789/domains/vault.example.com/public_html"];
+    foreach ($paths as $k => $what)
+    {
+        $c[$k] = rtrim((string)($c[$k] ?? ''), '/');
+        if (!preg_match('#^/[A-Za-z0-9._/-]+$#', $c[$k]) || strpos($c[$k], '..') !== false)
+            $p[] = "$k: $what.";
+    }
+    if (DeployUnder($c['dir'], $c['public']) || DeployUnder($c['public'], $c['dir']))
+        $p[] = "public: the web root and the app's folder must be apart (the web root holds a two-line index.php pointing at the app, nothing of the app itself).";
+    if (DeployUnder($c['data'], $c['public']) || DeployUnder($c['data'], $c['dir']))
+        $p[] = 'data: the data folder must be outside the web root and outside the app (so no update and no web request can reach it).';
+    if ($c['url'] !== '' && !preg_match('#^https?://[A-Za-z0-9.-]+(:\d+)?/?$#', (string)$c['url']))
+        $p[] = "url: the site's address, e.g. https://vault.example.com (no path).";
+    if (!preg_match('#^[A-Za-z0-9._/-]+( -d [A-Za-z0-9._]+=[A-Za-z0-9._/-]+)*$#', (string)$c['php']))
+        $p[] = 'php: php, a version the server has (such as 8.3), or a command such as /opt/alt/php83/usr/bin/php (with -d extension=sodium when that PHP needs it).';
+    if (!DeployBranchOk((string)$c['branch']))
+        $p[] = 'branch: a branch name such as main.';
+    $c['url'] = rtrim((string)$c['url'], '/');
+    return [$c, $p];
+}
+
+function DeployBranchOk(string $b): bool
+{
+    return (bool)preg_match('#^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$#', $b) && strpos($b, '..') === false;
+}
+
+/** The settings' php command as a list ("php -d extension=sodium" = three words). */
+function DeployPhpSplit(string $php): array
+{
+    return preg_split('/\s+/', trim($php), -1, PREG_SPLIT_NO_EMPTY) ?: ['php'];
+}
+
+/** Run a command (a list of arguments, never a shell line). Output streams through unless $capture. */
+function DeployRun(array $cmd, &$out = null, bool $capture = false, $cwd = null, array $env = []): int
+{
+    $spec = $capture ? [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']] : [0 => ['pipe', 'r'], 1 => STDOUT, 2 => STDERR];
+    $p = @proc_open($cmd, $spec, $pipes, $cwd, $env ? array_merge(getenv(), $env) : null);
+    if (!is_resource($p))
+    {
+        $out = 'Could not start ' . $cmd[0];
+        return 127;
+    }
+    fclose($pipes[0]);
+    $out = '';
+    if ($capture)
+    {
+        $out = (string)stream_get_contents($pipes[1]) . (string)stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+    }
+    return proc_close($p);
+}
+
+function DeployWhich(array $names)
+{
+    foreach ($names as $n)
+        foreach (explode(PATH_SEPARATOR, (string)getenv('PATH')) as $d)
+            if ($d !== '' && is_file("$d/$n") && is_executable("$d/$n"))
+                return "$d/$n";
+    return null;
+}
+
+function DeployGit(array $args, &$out = null, bool $capture = true): int
+{
+    return DeployRun(array_merge(['git'], $args), $out, $capture);
+}
+
+/** Print checks; returns how many failed. */
+function DeployReport(array $checks): int
+{
+    $fails = 0;
+    foreach ($checks as $c)
+    {
+        $fails += $c[0] === 'fail' ? 1 : 0;
+        DeployLine(($c[0] === 'ok' ? '✓' : ($c[0] === 'warn' ? '!' : '✗')) . " $c[1]");
+    }
+    return $fails;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Checks from outside
+// ---------------------------------------------------------------------------------------------------------------
+
+/** GET without following redirects: [status, headers (lower-case names), body]; status 0 = no answer. */
+function DeployGet(string $url): array
+{
+    $h = [];
+    if (!function_exists('curl_init'))
+    {
+        $ctx = stream_context_create(['http' => ['method' => 'GET', 'follow_location' => 0, 'ignore_errors' => true, 'timeout' => 20]]);
+        $body = @file_get_contents($url, false, $ctx);
+        $status = 0;
+        foreach (isset($http_response_header) ? $http_response_header : [] as $line)
+        {
+            if (preg_match('#^HTTP/\S+\s+(\d{3})#', $line, $m))
+                $status = (int)$m[1];
+            elseif (strpos($line, ':') !== false)
+            {
+                list($k, $v) = explode(':', $line, 2);
+                $h[strtolower(trim($k))] = trim($v);
+            }
+        }
+        return [$status, $h, (string)$body];
+    }
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false, CURLOPT_TIMEOUT => 20,
+        CURLOPT_CONNECTTIMEOUT => 10, CURLOPT_USERAGENT => 'xe-vault deploy check',
+        CURLOPT_HEADERFUNCTION => function ($c, $line) use (&$h) {
+            if (strpos($line, ':') !== false)
+            {
+                list($k, $v) = explode(':', $line, 2);
+                $h[strtolower(trim($k))] = trim($v);
+            }
+            return strlen($line);
+        }]);
+    $body = curl_exec($ch);
+    $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    curl_close($ch);
+    return [$status, $h, is_string($body) ? $body : ''];
+}
+
+/** The first line of an answer that isn't a page: the front controller says what went wrong in one plain sentence. */
+function DeploySaid(string $body): string
+{
+    $t = trim(strip_tags($body));
+    return $t === '' ? '' : ': ' . substr((string)strtok($t, "\n"), 0, 160);
+}
+
+/** The site seen from outside. $get = fn(url): [status, headers, body] (tests pass a fake). [level ok|warn|fail, text] each. */
+function DeployHttpChecks(string $url, callable $get): array
+{
+    $r = [];
+    list($s, $h, $b) = $get("$url/");
+    if ($s !== 200 || stripos($b, '<html') === false)
+        return [['fail', "The page doesn't load at $url/ (HTTP $s" . DeploySaid($b) . ')'
+            . ($s === 200 ? ' (no HTML came back: is the web root pointed at the app?)' : '') . '.']];
+    $r[] = ['ok', 'The page loads.'];
+    $csp = isset($h['content-security-policy']) ? $h['content-security-policy'] : '';
+    $r[] = strpos($csp, "default-src 'none'") !== false ? ['ok', "The security headers are on (CSP default-src 'none')."]
+        : ['warn', "No Content-Security-Policy header: is the page served by the app's web/public/index.php?"];
+    if (strpos($url, 'https://') === 0)
+    {
+        $r[] = isset($h['strict-transport-security']) ? ['ok', 'HTTPS, with HSTS.']
+            : ['warn', 'No Strict-Transport-Security header: web/config.php on the server says https is off (xevault setup without --http turns it on).'];
+        list($s, $h) = $get('http://' . substr($url, 8) . '/');
+        $loc = isset($h['location']) ? $h['location'] : '';
+        $r[] = $s >= 300 && $s < 400 && strpos($loc, 'https://') === 0 ? ['ok', 'Plain http:// redirects to https://.']
+            : ['warn', "http:// isn't redirected to https:// (HTTP $s): hPanel → Security → SSL → Force HTTPS."];
+    }
+    else
+        $r[] = ['warn', 'The address is http://: passwords and keys would cross the network in the clear. Use https:// (hPanel → Security → SSL).'];
+    list($s, $h, $b) = $get("$url/api/me");
+    $me = json_decode($b, true);
+    if ($s === 200 && is_array($me) && array_key_exists('name', $me))
+    {
+        $r[] = ['ok', 'The API answers.'];
+        if (isset($me['signup']) && $me['signup'] === 'open')
+            $r[] = ['warn', 'Anyone who finds the page can make an account (signup: open). An invite code instead: 🛠 Server on the page, or php web/bin/xevault signup invite on the server.'];
+        if (!empty($me['firstAdmin']))
+            $r[] = ['warn', 'No admin yet: the first account made on the page becomes it. Make yours now.'];
+    }
+    else
+        $r[] = ['fail', "The API doesn't answer at $url/api/me (HTTP $s" . (is_array($me) ? '' : DeploySaid($b)) . ')'
+            . ($s === 500 ? ' (PHP for the domain in hPanel: 8.2 or newer, with sodium and mbstring)' : '') . '.'];
+    list($s, $h) = $get("$url/js/app.js");
+    $cc = isset($h['cache-control']) ? $h['cache-control'] : '';
+    if ($s !== 200)
+        $r[] = ['fail', "The page's files don't load ($url/js/app.js: HTTP $s)."];
+    else
+        $r[] = strpos($cc, 'no-cache') !== false ? ['ok', "The page's files are asked about on every load (no-cache)."]
+            : ['warn', "The page's files are served with Cache-Control \"$cc\": a browser may keep an old script after an update (deploy the latest code)."];
+    $shown = [];
+    foreach (DEPLOY_PRIVATE as $p)
+    {
+        list($s) = $get("$url/$p");
+        if ($s === 200)
+            $shown[] = $p;
+    }
+    $r[] = $shown ? ['fail', 'Served to anyone: ' . implode(', ', $shown) . '. Only the pointer index.php and .htaccess may be in the web root (php web/bin/xevault docroot).']
+        : ['ok', 'None of the ' . count(DEPLOY_PRIVATE) . ' private paths tried is served.'];
+    return $r;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// On the server (--here)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** The PHP that runs Composer, the build and xevault on the server: the settings' command (this script runs under it too). */
+function DeployPhpCmd(array $o): array
+{
+    return isset($o['php']) && is_string($o['php']) && trim($o['php']) !== '' ? DeployPhpSplit($o['php']) : [PHP_BINARY];
+}
+
+function DeployComposer(array $php, string $dir): int
+{
+    $c = DeployWhich(['composer2', 'composer']);
+    foreach (["$dir/composer.phar", rtrim((string)getenv('HOME'), '/') . '/composer.phar'] as $phar)
+        if ($c === null && is_file($phar))
+            $c = $phar;
+    if ($c === null)
+    {
+        DeployErr("Composer isn't on this server (Hostinger has it on Premium plans and up; or put composer.phar in the app's folder).");
+        return 127;
+    }
+    // Composer under the chosen PHP (its own #! would pick the server's plain php, which may be too old or lack sodium).
+    return DeployRun(array_merge($php, [$c, 'install', '--no-dev', '--no-interaction', '--no-progress', '--optimize-autoloader']), $out, false, $dir);
+}
+
+/** The pages: built into build.next, then swapped in, so the site never reads a half-built folder. */
+function DeployBuild(array $php, string $dir): int
+{
+    $next = "$dir/build.next";
+    DeployRun(['rm', '-rf', $next]);
+    if (DeployRun(array_merge($php, ['vendor/bin/phpxe', 'build', 'pages', $next, '--config=phpxe.json', '--format=php']), $out, true, $dir) !== 0
+        || !is_file("$next/web.php"))
+    {
+        DeployErr('The pages did not build: ' . trim((string)$out));
+        DeployRun(['rm', '-rf', $next]);
+        return 1;
+    }
+    $old = "$dir/build.old";
+    DeployRun(['rm', '-rf', $old]);
+    if (is_dir("$dir/build") && !@rename("$dir/build", $old))
+        return 1;
+    if (!@rename($next, "$dir/build"))
+    {
+        @rename($old, "$dir/build");
+        return 1;
+    }
+    DeployRun(['rm', '-rf', $old]);
+    return 0;
+}
+
+/** The web root's two files, as `xevault docroot` writes them: [index.php text, .htaccess text]. */
+function DeployPointerFiles(string $dir): array
+{
+    $target = realpath("$dir/web/public/index.php") ?: "$dir/web/public/index.php";
+    return ["<?php\n\n// xe-vault on the web: the app lives outside this web root.\nrequire " . var_export($target, true) . ";\n",
+        (string)@file_get_contents("$dir/web/public/.htaccess")];
+}
+
+/** What the web root's index.php requires, when it's an xe-vault pointer; '' when it's something else; null when there's none. */
+function DeployPointerTarget(string $public)
+{
+    if (!is_file("$public/index.php"))
+        return null;
+    $text = (string)@file_get_contents("$public/index.php", false, null, 0, 4096);
+    return preg_match("#xe-vault on the web.*\nrequire '([^']+/web/public/index\.php)';#s", $text, $m) ? $m[1] : '';
+}
+
+/** Files in the web root that aren't ours. */
+function DeployStrays(string $public): array
+{
+    $out = [];
+    foreach (is_dir($public) ? (scandir($public) ?: []) : [] as $f)
+        if ($f !== '.' && $f !== '..' && !in_array($f, DEPLOY_ROOT_OK, true))
+            $out[] = $f;
+    return $out;
+}
+
+/**
+ * The web root points at this app: its index.php requires ours and its .htaccess is ours. Written when missing or
+ * pointing elsewhere; installing, what else is there is moved aside first (never deleted). A check (and a deploy) only
+ * names strays. [level, text] checks.
+ */
+function DeployPointer(string $dir, string $public, bool $installing, bool $write): array
+{
+    if ($public === '')
+        return [['warn', 'No web root in the settings (public): the pointer index.php was not looked at.']];
+    if (!is_dir($public))
+        return [['fail', "The web root $public doesn't exist (hPanel makes it when the domain is added to the account)."]];
+    list($index, $htaccess) = DeployPointerFiles($dir);
+    $want = realpath("$dir/web/public/index.php") ?: "$dir/web/public/index.php";
+    $target = DeployPointerTarget($public);
+    $right = $target === $want && (string)@file_get_contents("$public/.htaccess") === $htaccess;
+    $strays = DeployStrays($public);
+    $r = [];
+    if ($installing && ($strays || ($target !== null && $target !== $want)))
+    {
+        $aside = $public . '.old-' . gmdate('Ymd-His');
+        if (!@mkdir($aside, 0755) && !is_dir($aside))
+            return [['fail', "Couldn't make $aside to move the web root's old files into."]];
+        $moved = [];
+        foreach (array_merge($strays, $target !== null && $target !== $want ? ['index.php'] : []) as $f)
+            if (@rename("$public/$f", "$aside/$f"))
+                $moved[] = $f;
+        if ($moved)
+            $r[] = ['ok', 'Moved out of the web root into ' . basename($aside) . ' (nothing deleted): ' . implode(', ', $moved) . '.'];
+        $strays = [];
+        $target = DeployPointerTarget($public);
+    }
+    if ($target === '')
+        return array_merge($r, [['fail', "$public/index.php is another site's, not an xe-vault pointer: php web/bin/deploy --install moves it aside (into $public.old-<date>), or point 'public' in web/deploy.php at the right web root."]]);
+    if (!$right && $write)
+    {
+        if (@file_put_contents("$public/index.php", $index) === false || @file_put_contents("$public/.htaccess", $htaccess) === false)
+            return array_merge($r, [['fail', "Couldn't write $public/index.php and .htaccess."]]);
+        $r[] = ['ok', "The web root points here now: $public/index.php requires $want."];
+    }
+    elseif ($right)
+        $r[] = ['ok', "The web root points here ($public/index.php → web/public/index.php)."];
+    else
+        $r[] = ['fail', $target === null ? "No index.php in $public yet: deploy, or php web/bin/xevault docroot $public on the server."
+            : ($target !== $want ? "$public/index.php points at $target, not at this app ($want)." : "$public/.htaccess isn't the app's (web/public/.htaccess): deploy writes it again.")];
+    if ($strays)
+        $r[] = ['warn', 'Also in the web root: ' . implode(', ', array_slice($strays, 0, 8)) . (count($strays) > 8 ? ', …' : '')
+            . ". Only index.php and .htaccess belong there; .htaccess denies the rest, but move them away (php web/bin/deploy --install does)."];
+    return $r;
+}
+
+/** The server's config (web/config.php) as an array, or null. */
+function DeployConfig(string $dir)
+{
+    $file = "$dir/web/config.php";
+    if (!is_file($file))
+        return null;
+    $c = @include $file;
+    return is_array($c) ? $c : [];
+}
+
+/** The admin's name from the data folder, '' when there's none yet. */
+function DeployAdmin(string $data): string
+{
+    $id = trim((string)@file_get_contents("$data/admin"));
+    if ($id === '' || !preg_match('/^[A-Za-z0-9_-]+$/', $id))
+        return '';
+    $a = json_decode((string)@file_get_contents("$data/accounts/$id/account.json"), true);   // Accounts::Root
+    return is_array($a) && isset($a['name']) ? (string)$a['name'] : $id;
+}
+
+/** The config and the data folder are the site's user's alone. */
+function DeployClosePermissions(string $dir, string $data)
+{
+    if (is_file("$dir/web/config.php"))
+        @chmod("$dir/web/config.php", 0600);
+    if ($data !== '' && is_dir($data))
+        @chmod($data, 0700);
+}
+
+/** Everything about the install on the server: [level, text] checks, and the facts the local side reads (config, admin). */
+function DeployServerChecks(string $dir, string $data, string $public, string $branch, array $o, array &$facts): array
+{
+    $r = [];
+    $installing = !empty($o['installing']);
+    $r[] = ['ok', 'PHP ' . PHP_VERSION . ' with sodium and mbstring (' . PHP_BINARY . ').'];
+    DeployGit(['rev-parse', '--short', 'HEAD'], $sha);
+    $facts['sha'] = trim((string)$sha);
+    DeployGit(['status', '--porcelain', '--untracked-files=no'], $dirty);
+    $r[] = trim((string)$dirty) === '' ? ['ok', "The code is at {$facts['sha']} with nothing changed on the server."]
+        : ['warn', "Files the repository tracks were changed on the server (git status in $dir): a deploy refuses until they're put back."];
+    if (!empty($o['check']) && DeployGit(['fetch', '--quiet', 'origin', $branch]) === 0)
+    {
+        DeployGit(['rev-list', '--count', "HEAD..origin/$branch"], $n);
+        $n = (int)trim((string)$n);
+        $r[] = $n === 0 ? ['ok', "Up to date with origin/$branch."] : ['warn', "origin/$branch has $n newer " . ($n === 1 ? 'commit' : 'commits') . ': php web/bin/deploy brings them in.'];
+    }
+    $r[] = is_file("$dir/vendor/autoload.php") ? ['ok', 'The packages are installed (vendor/).'] : ['fail', 'No vendor/autoload.php: the packages are missing (deploy runs composer install).'];
+    $r[] = is_file("$dir/build/web.php") ? ['ok', 'The page is built (build/web.php).'] : ['fail', 'No build/web.php: the page is not built (deploy runs the build).'];
+    $cfg = DeployConfig($dir);
+    $facts['config'] = $cfg !== null;
+    $facts['admin'] = '';
+    if ($cfg === null)
+        $r[] = $installing ? ['warn', 'No web/config.php yet: the setup comes next.'] : ['fail', "No web/config.php: the setup never ran here (php web/bin/deploy --install, or php web/bin/xevault setup --data=$data on the server)."];
+    elseif (!$cfg || !isset($cfg['data']) || !is_string($cfg['data']))
+        $r[] = ['fail', "web/config.php doesn't read as the app's config (xevault setup writes it)."];
+    else
+    {
+        $real = rtrim($cfg['data'], '/');
+        if ($data !== '' && $real !== $data)
+            $r[] = ['warn', "web/config.php keeps the vaults in $real; web/deploy.php says $data (php web/bin/deploy --setup to put that right)."];
+        $data = $real;
+        if (!is_dir($data))
+            $r[] = ['fail', "The data folder $data doesn't exist."];
+        elseif (!is_writable($data))
+            $r[] = ['fail', "The data folder $data isn't writable by this user."];
+        else
+            $r[] = ['ok', "The data folder is $data" . (DeployUnder($data, $public) || DeployUnder($data, $dir) ? '' : ', outside the web root and the app') . '.'];
+        if (DeployUnder($data, $public) || DeployUnder($data, "$dir/public") || DeployUnder($data, "$dir/web/public"))
+            $r[] = ['fail', "The data folder is inside a web root ($data): move it out (and web/config.php's 'data' with it)."];
+        $https = !isset($cfg['https']) || $cfg['https'];
+        $r[] = $https ? ['ok', 'The config says HTTPS (the cookie is __Host- and Secure).'] : ['warn', "The config says https is off: the sign-in cookie isn't Secure. On a live site set 'https' => true in web/config.php."];
+        $signup = isset($cfg['signup']) ? (string)$cfg['signup'] : 'invite';
+        $r[] = $signup === 'open' ? ['warn', 'Anyone who finds the page can make an account (signup: open).'] : ['ok', "Sign-ups: $signup."];
+        $facts['admin'] = DeployAdmin($data);
+        $r[] = $facts['admin'] !== '' ? ['ok', "The admin is {$facts['admin']}."]
+            : (!empty($cfg['first_admin']) ? ['warn', 'No admin yet: the first account made on the page becomes it.'] : ['warn', 'No admin yet: php web/bin/xevault admin <name> on the server names one.']);
+        $mode = @fileperms("$dir/web/config.php") & 0777;
+        if ($mode & 0077)
+            $r[] = ['warn', sprintf('web/config.php is mode %o: it holds the pepper; chmod 600 (a deploy does).', $mode)];
+    }
+    $last = json_decode((string)@file_get_contents("$dir/" . DEPLOY_LAST), true);
+    if (is_array($last) && !empty($last['at']))
+        $r[] = ['ok', 'Last deploy: ' . $last['at'] . ' UTC' . (!empty($last['rolled_back_at']) ? ' (rolled back ' . $last['rolled_back_at'] . ' UTC)' : '') . '.'];
+    return array_merge($r, empty($o['pointer-done']) ? DeployPointer($dir, $public, false, false) : []);
+}
+
+/** Why a deploy can't start in $dir. */
+function DeployMissingApp(string $dir, bool $exists, bool $app, bool $git): string
+{
+    $first = 'The first install: php web/bin/deploy --install. After that, php web/bin/deploy does every update.';
+    if (!$exists)
+        return "Nothing is installed at $dir yet. $first";
+    if (!$app)
+        return "$dir exists but isn't xe-vault (no " . DEPLOY_MARKER . "). Pick the right folder with php web/bin/deploy --setup, or move what's there away; then $first";
+    return "$dir holds the app but not as a git clone (no .git). Clone it afresh (web/README.md) and deploy again; the data folder is apart and stays.";
+}
+
+function DeployResult(array $r): int
+{
+    echo DEPLOY_RESULT . json_encode($r, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n";
+    return empty($r['ok']) ? 1 : 0;
+}
+
+function DeployHere(array $o): int
+{
+    if (PHP_VERSION_ID < DEPLOY_MIN_PHP)
+    {
+        DeployErr('This runs under PHP ' . PHP_VERSION . ' on the server; the app needs 8.2 or newer.');
+        $alt = glob('/opt/alt/php8[2-9]/usr/bin/php') ?: [];
+        DeployErr($alt ? "Set 'php' => '" . end($alt) . "' in web/deploy.php (php web/bin/deploy --setup suggests it)." : "Set 'php' in web/deploy.php to a PHP 8.2+ command on the server.");
+        return 1;
+    }
+    if (!function_exists('proc_open'))
+    {
+        DeployErr("This PHP can't run other programs (proc_open is disabled), so it can't run git or composer.");
+        return 1;
+    }
+    $php = DeployPhpCmd($o);
+    $missing = array_filter(['sodium', 'mbstring'], function ($e) { return !extension_loaded($e); });
+    if ($missing)
+    {
+        DeployErr('PHP on the server (' . implode(' ', $php) . ") hasn't " . implode(' or ', $missing) . ' loaded; nothing can be sealed or opened without sodium.');
+        if (in_array('sodium', $missing, true) && defined('PHP_EXTENSION_DIR') && is_file(PHP_EXTENSION_DIR . '/sodium.so'))
+            DeployErr("The module is there, just not loaded for the command line: set 'php' => '" . PHP_BINARY . " -d extension=sodium' in web/deploy.php (php web/bin/deploy --setup offers it).");
+        else
+            DeployErr("Pick a PHP version that has it (hPanel → Advanced → PHP Configuration → extensions) and that version's command as 'php' in web/deploy.php.");
+        return 1;
+    }
+    $dir = rtrim((string)(isset($o['dir']) ? $o['dir'] : ''), '/');
+    $data = rtrim((string)(isset($o['data']) ? $o['data'] : ''), '/');
+    $public = rtrim((string)(isset($o['public']) ? $o['public'] : ''), '/');
+    $branch = (string)(isset($o['branch']) ? $o['branch'] : 'main');
+    if ($dir === '' || !DeployBranchOk($branch))
+    {
+        DeployErr('--dir=<the app\'s folder> and a branch name are needed.');
+        return 2;
+    }
+    if (isset($o['install-step']) && is_string($o['install-step']))
+        return DeployInstallStep($o['install-step'], $dir, $branch, $o);
+    if (!is_dir("$dir/.git") || !is_file("$dir/" . DEPLOY_MARKER))
+    {
+        DeployErr(DeployMissingApp($dir, is_dir($dir), is_file("$dir/" . DEPLOY_MARKER), is_dir("$dir/.git")));
+        return 1;
+    }
+    chdir($dir);
+    $facts = [];
+
+    if (!empty($o['check']))
+    {
+        DeploySay("Checking $dir");
+        $fails = DeployReport(DeployServerChecks($dir, $data, $public, $branch, $o, $facts));
+        return DeployResult(['ok' => $fails === 0] + $facts);
+    }
+
+    DeployGit(['status', '--porcelain', '--untracked-files=no'], $dirty);
+    if (trim((string)$dirty) !== '')
+    {
+        DeployErr("Files the repository tracks were changed on the server:\n" . rtrim((string)$dirty)
+            . "\n    Undo them (git checkout -- <file>) or commit them from your computer, then deploy again.");
+        return 1;
+    }
+    if (!empty($o['rollback']))
+        return DeployRollback($dir, $data, $php);
+
+    DeploySay("Fetching origin/$branch");
+    if (DeployGit(['fetch', '--quiet', 'origin', $branch], $out) !== 0)
+    {
+        DeployErr('git fetch failed: ' . trim((string)$out));
+        return 1;
+    }
+    DeployGit(['rev-parse', 'HEAD'], $from);
+    DeployGit(['rev-parse', "origin/$branch"], $to);
+    $from = trim((string)$from);
+    $to = trim((string)$to);
+    if ($from !== $to && DeployGit(['merge-base', '--is-ancestor', 'HEAD', "origin/$branch"]) !== 0)
+    {
+        DeployErr("The server's code isn't an older version of origin/$branch (another branch, or rewritten history). Look with git log on the server first.");
+        return 1;
+    }
+    if ($from === $to)
+        DeployLine("Already at origin/$branch (" . substr($to, 0, 12) . ').');
+    else
+    {
+        DeployGit(['log', '--oneline', '--no-decorate', '-n', '40', "HEAD..origin/$branch"], $log);
+        DeployGit(['rev-list', '--count', "HEAD..origin/$branch"], $n);
+        DeployLine('Coming in: ' . trim((string)$n) . ' ' . ((int)trim((string)$n) === 1 ? 'commit' : 'commits') . ' (' . substr($from, 0, 12) . ' → ' . substr($to, 0, 12) . ')');
+        foreach (preg_split('/\r?\n/', trim((string)$log)) as $l)
+            DeployLine("  $l");
+        DeployGit(['diff', '--name-only', $from, $to], $diff);
+        $files = preg_split('/\r?\n/', trim((string)$diff), -1, PREG_SPLIT_NO_EMPTY);
+        DeployLine(count($files) . ' ' . (count($files) === 1 ? 'file changes' : 'files change') . (count($files) ? ': ' . implode(', ', array_slice($files, 0, 12)) . (count($files) > 12 ? ', …' : '') : '') . '.');
+    }
+    if (!empty($o['dry-run']))
+    {
+        DeployLine('Dry run: nothing changed.');
+        return DeployResult(['ok' => true, 'from' => $from, 'to' => $to]);
+    }
+    if ($from !== $to)
+    {
+        @file_put_contents("$dir/" . DEPLOY_LAST, json_encode(['from' => $from, 'to' => $to, 'branch' => $branch, 'at' => gmdate('Y-m-d H:i:s')], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+        DeploySay('Updating the code');
+        if (DeployGit(['merge', '--ff-only', '--quiet', "origin/$branch"], $out) !== 0)
+        {
+            DeployErr('git merge failed: ' . trim((string)$out));
+            return 1;
+        }
+    }
+    DeploySay('Packages and pages');
+    if (DeployComposer($php, $dir) !== 0 || DeployBuild($php, $dir) !== 0)
+    {
+        if ($from !== $to)
+        {
+            DeployErr('That failed. Putting the code back as it was…');
+            DeployGit(['reset', '--hard', '--quiet', $from]);
+            DeployComposer($php, $dir);
+            DeployBuild($php, $dir);
+            DeployErr('The code is back at ' . substr($from, 0, 12) . '; the vaults were never touched.');
+        }
+        return 1;
+    }
+    DeploySay('The web root');
+    $pointer = DeployPointer($dir, $public, !empty($o['installing']), true);
+    DeployReport($pointer);
+    DeployClosePermissions($dir, $data);
+    DeploySay('Checks on the server');
+    $o['pointer-done'] = true;
+    $fails = DeployReport(DeployServerChecks($dir, $data, $public, $branch, $o, $facts));
+    foreach ($pointer as $c)
+        $fails += $c[0] === 'fail' ? 1 : 0;
+    DeployLine('Deployed ' . substr($to, 0, 12) . '.');
+    return DeployResult(['ok' => $fails === 0] + $facts);
+}
+
+function DeployRollback(string $dir, string $data, array $php): int
+{
+    $last = json_decode((string)@file_get_contents("$dir/" . DEPLOY_LAST), true);
+    if (!is_array($last) || empty($last['from']) || !preg_match('/^[0-9a-f]{40}$/', (string)$last['from']))
+    {
+        DeployErr('No earlier deploy is recorded here (' . DEPLOY_LAST . ').');
+        return 1;
+    }
+    if (!empty($last['rolled_back_at']))
+    {
+        DeployErr('The last deploy was already rolled back (' . $last['rolled_back_at'] . ' UTC).');
+        return 1;
+    }
+    DeploySay('Putting the code back to ' . substr((string)$last['from'], 0, 12) . ' (before the deploy of ' . $last['at'] . ' UTC)');
+    if (DeployGit(['reset', '--hard', '--quiet', (string)$last['from']], $out) !== 0)
+    {
+        DeployErr('git reset failed: ' . trim((string)$out));
+        return 1;
+    }
+    if (DeployComposer($php, $dir) !== 0 || DeployBuild($php, $dir) !== 0)
+        return 1;
+    $last['rolled_back_at'] = gmdate('Y-m-d H:i:s');
+    @file_put_contents("$dir/" . DEPLOY_LAST, json_encode($last, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+    DeployClosePermissions($dir, $data);
+    DeployLine('The code is back. The vaults were never touched (the data folder is outside the app).');
+    return DeployResult(['ok' => true, 'sha' => substr((string)$last['from'], 0, 12)]);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// First install (--install): the one step on the server that isn't a deploy, the clone
+// ---------------------------------------------------------------------------------------------------------------
+
+function DeployRepoFromRemote(string $url)
+{
+    return preg_match('#github\.com[:/]+([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$#', trim($url), $m) ? "$m[1]/$m[2]" : null;
+}
+
+/** owner/name on GitHub; also a git address or a path (a mirror, a test). */
+function DeployRepoOk(string $repo): bool
+{
+    if (strpos($repo, '..') !== false || preg_match('/\s/', $repo))
+        return false;
+    return (bool)preg_match('#^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$#', $repo)
+        || (bool)preg_match('#^(https://|git@|ssh://|file://|/)[A-Za-z0-9@:._/-]+$#', $repo);
+}
+
+function DeployCloneUrl(string $repo): string
+{
+    return preg_match('#^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*$#', $repo) ? "https://github.com/$repo.git" : $repo;
+}
+
+function DeployInstallStep(string $step, string $dir, string $branch, array $o): int
+{
+    if ($step !== 'clone')
+        return DeployResult(['ok' => false, 'error' => "No such install step: $step."]);
+    if (is_file("$dir/" . DEPLOY_MARKER))
+        return DeployResult(['ok' => true, 'there' => true, 'git' => is_dir("$dir/.git")]);
+    if (is_dir($dir) && count(scandir($dir) ?: []) > 2)
+        return DeployResult(['ok' => false, 'error' => "$dir exists, isn't empty and isn't xe-vault. Pick another folder (php web/bin/deploy --setup) or move it away."]);
+    if (DeployWhich(['git']) === null)
+        return DeployResult(['ok' => false, 'error' => "git isn't on this server."]);
+    $repo = isset($o['repo']) && is_string($o['repo']) ? $o['repo'] : 'acidtumbleweed/xe-vault';
+    if (!DeployRepoOk($repo))
+        return DeployResult(['ok' => false, 'error' => "--repo: owner/name on GitHub, not \"$repo\"."]);
+    $url = DeployCloneUrl($repo);
+    DeploySay("Cloning $url into $dir");
+    if (DeployRun(['git', 'clone', '--quiet', '--branch', $branch, $url, $dir], $out, true) !== 0)
+        return DeployResult(['ok' => false, 'error' => 'git clone failed: ' . trim((string)$out)
+            . " (A private repository needs a deploy key on the server: ssh-keygen there, its public key under the repository's Settings → Deploy keys, then the clone by hand with its git@ address; --install carries on from a clone that's there.)"]);
+    return DeployResult(['ok' => true, 'there' => false]);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// On your computer
+// ---------------------------------------------------------------------------------------------------------------
+
+/** ssh and its options (--verbose adds -v); in the tests the "server" is a shell on this computer. */
+function DeploySshArgv(array $s, string $remote, bool $tty = false): array
+{
+    if (!empty($GLOBALS['deployLocalShell']))
+        return ['sh', '-c', $remote];
+    return array_merge(['ssh'], $tty ? ['-t'] : [], !empty($GLOBALS['deployVerbose']) ? ['-v'] : [],
+        ['-p', (string)$s['port'], '-o', 'ConnectTimeout=20', $s['ssh'], $remote]);
+}
+
+/** The settings' php command, quoted for the server's shell. */
+function DeployRemotePhp(array $s): string
+{
+    return implode(' ', array_map('escapeshellarg', DeployPhpSplit((string)$s['php'])));
+}
+
+/** A command on the server in a real terminal (the setup asks your name and the vault's password there). */
+function DeploySshTty(array $s, string $remote): int
+{
+    $p = proc_open(DeploySshArgv($s, $remote, true), [0 => STDIN, 1 => STDOUT, 2 => STDERR], $pipes);
+    return is_resource($p) ? proc_close($p) : 255;
+}
+
+/**
+ * This script on the server (`php -- --here …` with its own text on stdin). Its lines stream through; the XEVAULT-RESULT
+ * line is returned (null = none came: SSH failed (code 255) or the script stopped before it). $code = the exit code.
+ */
+function DeployRemote(array $s, array $argv, int $timeout, &$code = null)
+{
+    $remote = DeployRemotePhp($s) . ' -- ' . implode(' ', array_map('escapeshellarg', $argv));
+    $script = (string)file_get_contents(__FILE__);
+    $p = proc_open(DeploySshArgv($s, $remote), [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    if (!is_resource($p))
+    {
+        $code = 255;
+        return null;
+    }
+    // Write the script and read the answer together (neither side waits on a full pipe), and never wait for ever.
+    foreach ($pipes as $pipe)
+        stream_set_blocking($pipe, false);
+    $written = 0;
+    $in = true;
+    $buf = '';
+    $errBuf = '';
+    $result = null;
+    $heard = false;
+    $hinted = false;
+    $start = microtime(true);
+    while (true)
+    {
+        $r = [$pipes[1], $pipes[2]];
+        $w = $in ? [$pipes[0]] : [];
+        $e = [];
+        if (@stream_select($r, $w, $e, 1) === false)
+            break;
+        if ($in && $w)
+        {
+            $n = @fwrite($pipes[0], substr($script, $written, 65536));
+            $written += $n ? $n : 0;
+            if ($n === false || $written >= strlen($script))
+            {
+                fclose($pipes[0]);
+                $in = false;
+            }
+        }
+        $open = false;
+        foreach ([1, 2] as $i)
+        {
+            if (!in_array($pipes[$i], $r, true))
+            {
+                $open = $open || !feof($pipes[$i]);
+                continue;
+            }
+            $chunk = fread($pipes[$i], 65536);
+            if ($chunk === '' || $chunk === false)
+            {
+                $open = $open || !feof($pipes[$i]);
+                continue;
+            }
+            $open = true;
+            $heard = true;
+            if ($i === 2)
+            {
+                $errBuf .= $chunk;
+                while (($nl = strpos($errBuf, "\n")) !== false)
+                {
+                    $line = rtrim(substr($errBuf, 0, $nl), "\r");
+                    $errBuf = substr($errBuf, $nl + 1);
+                    if (defined('XEVAULT_DEPLOY_LIB'))
+                        echo "$line\n";
+                    else
+                        fwrite(STDERR, "$line\n");
+                }
+                continue;
+            }
+            $buf .= $chunk;
+            while (($nl = strpos($buf, "\n")) !== false)
+            {
+                $line = substr($buf, 0, $nl + 1);
+                $buf = substr($buf, $nl + 1);
+                if (strpos($line, DEPLOY_RESULT) === 0)
+                    $result = json_decode(substr($line, strlen(DEPLOY_RESULT)), true);
+                else
+                    echo $line;
+            }
+        }
+        if (!$open && !$in)
+            break;
+        $waited = microtime(true) - $start;
+        if (!$heard && !$hinted && $waited >= (int)$GLOBALS['deployWaitHint'])
+        {
+            DeployLine("Still waiting for the server. If your computer asked for your SSH key's passphrase (or a keyring), answer it there.");
+            DeployLine("Otherwise check the login in another terminal: ssh -p {$s['port']} {$s['ssh']} echo ok   (or run again with --verbose)");
+            $hinted = true;
+        }
+        if ($waited >= $timeout)
+        {
+            DeployErr("No answer from the server after $timeout seconds: stopped. See what SSH is doing with --verbose.");
+            break;
+        }
+    }
+    if ($in)
+        fclose($pipes[0]);
+    if ($errBuf !== '')
+        (defined('XEVAULT_DEPLOY_LIB') ? print("$errBuf\n") : fwrite(STDERR, "$errBuf\n"));
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    for ($i = 0; $i < 50 && proc_get_status($p)['running']; $i++)
+        usleep(100000);
+    if (proc_get_status($p)['running'])
+        proc_terminate($p);
+    $code = proc_close($p);
+    return is_array($result) ? $result : null;
+}
+
+function DeployAsk(string $q, string $default = ''): string
+{
+    echo "  $q" . ($default !== '' ? " [$default]" : '') . ': ';
+    $line = fgets(STDIN);
+    if ($line === false)
+        throw new RuntimeException('No answer: stopped.');
+    $line = trim($line);
+    return $line === '' ? $default : $line;
+}
+
+/** The one look at the server (one SSH connection): its PHPs (and whether each loads sodium), domains, pointers, copies of the app. */
+function DeployProbe(array $s)
+{
+    $marker = DEPLOY_MARKER;
+    $cmd = <<<SH
+echo "HOME=\$HOME";
+echo "PHPV=\$(php -r 'echo PHP_VERSION;' 2>/dev/null)";
+for p in php /opt/alt/php8*/usr/bin/php; do
+  if [ "\$p" = php ] || [ -x "\$p" ]; then
+    [ "\$p" = php ] || echo "ALT=\$p";
+    if "\$p" -m 2>/dev/null | grep -qix sodium; then echo "SODIUM=\$p=yes";
+    elif "\$p" -d extension=sodium -m 2>/dev/null | grep -qix sodium; then echo "SODIUM=\$p=flag";
+    else echo "SODIUM=\$p=no"; fi;
+  fi;
+done;
+for d in "\$HOME"/domains/*/; do
+  if [ -d "\$d" ]; then n=\$(basename "\$d"); echo "DOMAIN=\$n";
+    [ -f "\$d/public_html/index.php" ] && echo "POINT=\$n=\$(sed -n "s|^require '\\(.*\\)/web/public/index.php';\$|\\1|p" "\$d/public_html/index.php" | head -1)";
+  fi;
+done;
+for a in "\$HOME"/*/$marker "\$HOME"/domains/*/*/$marker; do
+  if [ -f "\$a" ]; then app=\${a%/$marker}; echo "APP=\$app";
+    [ -f "\$app/web/config.php" ] && echo "DATA=\$app=\$(php -r 'echo (string)@((include \$argv[1])["data"] ?? "");' -- "\$app/web/config.php" 2>/dev/null)";
+  fi;
+done; true
+SH;
+    return DeployRun(DeploySshArgv($s, $cmd), $out, true) === 0 ? DeployProbeParse((string)$out) : null;
+}
+
+function DeployProbeParse(string $out): array
+{
+    $p = ['home' => '', 'php' => '', 'alts' => [], 'sodium' => [], 'domains' => [], 'points' => [], 'apps' => [], 'data' => []];
+    $path = '#^/[A-Za-z0-9._/-]+$#';
+    foreach (preg_split('/\r?\n/', $out) as $line)
+    {
+        if (!preg_match('/^(HOME|PHPV|ALT|SODIUM|DOMAIN|POINT|APP|DATA)=(.*)$/', trim($line), $m))
+            continue;
+        $v = $m[2];
+        if ($m[1] === 'HOME' && preg_match($path, $v))
+            $p['home'] = $v;
+        elseif ($m[1] === 'PHPV' && preg_match('/^\d+\.\d+(\.\d+)?/', $v))
+            $p['php'] = $v;
+        elseif ($m[1] === 'ALT' && preg_match('#^/opt/alt/php\d+/usr/bin/php$#', $v))
+            $p['alts'][] = $v;
+        elseif ($m[1] === 'SODIUM' && preg_match('#^(php|/opt/alt/php\d+/usr/bin/php)=(yes|flag|no)$#', $v, $mm))
+            $p['sodium'][$mm[1]] = $mm[2];
+        elseif ($m[1] === 'DOMAIN' && preg_match('/^[A-Za-z0-9.-]+$/', $v))
+            $p['domains'][] = $v;
+        elseif ($m[1] === 'POINT' && preg_match('#^([A-Za-z0-9.-]+)=(|/[A-Za-z0-9._/-]*)$#', $v, $mm))
+            $p['points'][$mm[1]] = $mm[2];
+        elseif ($m[1] === 'APP' && preg_match($path, $v))
+            $p['apps'][] = $v;
+        elseif ($m[1] === 'DATA' && preg_match('#^(/[A-Za-z0-9._/-]+)=(/[A-Za-z0-9._/-]+)$#', $v, $mm))
+            $p['data'][$mm[1]] = $mm[2];
+    }
+    natsort($p['alts']);
+    $p['alts'] = array_values($p['alts']);
+    return $p;
+}
+
+/** Hostinger keeps each PHP at /opt/alt/phpXY/usr/bin/php: its version as people write it ("8.3"). */
+function DeployPhpVersion(string $path): string
+{
+    return preg_match('#/opt/alt/php(\d)(\d+)/#', $path, $m) ? "$m[1].$m[2]" : '';
+}
+
+/** A PHP command with " -d extension=sodium" when the probe said that PHP needs the flag ('' = it has no sodium at all). */
+function DeployPhpWithSodium(string $path, array $sodium): string
+{
+    $how = isset($sodium[$path]) ? $sodium[$path] : 'yes';
+    return $how === 'no' ? '' : ($how === 'flag' ? "$path -d extension=sodium" : $path);
+}
+
+/** "8.3" becomes that version's command when the server has it with sodium ('' = asked again); anything else as typed. */
+function DeployPhpChoice(string $answer, array $alts, array $sodium): string
+{
+    if (!preg_match('/^(\d)\.(\d+)$/', $answer, $m))
+        return $answer;
+    $path = "/opt/alt/php$m[1]$m[2]/usr/bin/php";
+    return !$alts || in_array($path, $alts, true) ? DeployPhpWithSodium($path, $sodium) : '';
+}
+
+/** The best PHP the probe found: the newest 8.2+ that has sodium (with the flag if it must); '' when none. */
+function DeployPhpBest(array $found): string
+{
+    if ($found['php'] !== '' && version_compare($found['php'], '8.2.0', '>=') && DeployPhpWithSodium('php', $found['sodium']) !== '')
+        return DeployPhpWithSodium('php', $found['sodium']);
+    foreach (array_reverse($found['alts']) as $alt)
+        if (version_compare(DeployPhpVersion($alt), '8.2', '>=') && DeployPhpWithSodium($alt, $found['sodium']) !== '')
+            return DeployPhpWithSodium($alt, $found['sodium']);
+    return '';
+}
+
+/**
+ * Every setting, each checked before the next. $ask(question, default) returns the answer; $probe(ssh, port) looks at
+ * the server (null = don't). $current = the settings so far (their values are the defaults).
+ */
+function DeploySetup(callable $ask, $probe, array $current = []): array
+{
+    $s = $current + ['ssh' => 'u@example.com', 'dir' => '/home/u/app', 'data' => '/home/u/app-data', 'public' => '/home/u/domains/example.com/public_html'] + DEPLOY_DEFAULTS;
+    $field = function (string $key, string $question, string $default, $cast = null) use ($ask, &$s) {
+        for ($try = 0; $try < 5; $try++)
+        {
+            $answer = trim((string)$ask($question, $default));
+            $value = $cast ? $cast($answer) : $answer;
+            list(, $problems) = DeploySettings([$key => $value] + $s);
+            $mine = array_values(array_filter($problems, function ($p) use ($key) { return strpos($p, "$key:") === 0; }));
+            if (!$mine)
+            {
+                $s[$key] = is_string($value) && in_array($key, ['dir', 'data', 'public', 'url'], true) ? rtrim($value, '/') : $value;
+                return;
+            }
+            DeployErr($mine[0]);
+        }
+        throw new RuntimeException("No usable answer for $key: nothing was saved.");
+    };
+    $int = function (string $a) { return preg_match('/^\d{1,6}$/', $a) ? (int)$a : $a; };
+    $was = function (string $k) use ($current) { return isset($current[$k]) ? (string)$current[$k] : ''; };
+
+    $port = isset($current['port']) ? $current['port'] : 65002;
+    $field('ssh', 'SSH login: the username and IP from hPanel → Advanced → SSH Access (or its whole ssh command)', $was('ssh'),
+        function (string $a) use (&$port) {
+            list($login, $given) = DeploySshAnswer($a);
+            $port = $given !== null ? $given : $port;
+            return $login;
+        });
+    $field('port', 'SSH port', (string)$port, $int);
+    $sug = [];
+    $found = null;
+    if ($probe !== null)
+    {
+        DeploySay("Looking at the server ({$s['ssh']})…");
+        $found = $probe($s['ssh'], $s['port']);
+        if ($found === null)
+            DeployErr("Couldn't log in over SSH, so you'll type the rest. (Is SSH on in hPanel, with your computer's key added?)");
+        else
+        {
+            $home = $found['home'] !== '' ? $found['home'] : '/home/' . strtok($s['ssh'], '@');
+            $domain = '';
+            if ($found['domains'])
+            {
+                $default = 0;
+                foreach ($found['domains'] as $i => $d)
+                    if (isset($found['points'][$d]) || ($was('public') !== '' && strpos($was('public'), "/domains/$d/") !== false))
+                        $default = $i;
+                $domain = $found['domains'][$default];
+                if (count($found['domains']) > 1)
+                {
+                    DeployLine('Domains on this server:');
+                    foreach ($found['domains'] as $i => $d)
+                        DeployLine(sprintf('  %d) %s%s', $i + 1, $d, isset($found['points'][$d]) ? ($found['points'][$d] !== '' ? '  (its web root points at ' . $found['points'][$d] . ')' : '  (its web root has another index.php)') : ''));
+                    for ($try = 0; ; $try++)
+                    {
+                        $a = trim((string)$ask('Which domain is the vault at? (number)', (string)($default + 1)));
+                        if (preg_match('/^\d{1,3}$/', $a) && (int)$a >= 1 && (int)$a <= count($found['domains']))
+                        {
+                            $domain = $found['domains'][(int)$a - 1];
+                            break;
+                        }
+                        if ($try >= 4)
+                            throw new RuntimeException('No domain picked: nothing was saved.');
+                        DeployErr('Give a number from 1 to ' . count($found['domains']) . '.');
+                    }
+                }
+                else
+                    DeployLine("The domain on this server: $domain.");
+                $sug['public'] = "$home/domains/$domain/public_html";
+                $sug['url'] = "https://$domain";
+            }
+            if ($domain !== '' && !empty($found['points'][$domain]))
+                $sug['dir'] = $found['points'][$domain];
+            elseif ($found['apps'])
+                $sug['dir'] = $found['apps'][0];
+            else
+                $sug['dir'] = "$home/xe-vault";
+            if ($found['apps'])
+                DeployLine('Copies of the app on this server: ' . implode(', ', $found['apps']) . '.');
+            $sug['data'] = isset($found['data'][$sug['dir']]) ? $found['data'][$sug['dir']] : $sug['dir'] . '-data';
+            $sug['php'] = DeployPhpBest($found);
+        }
+    }
+    $field('dir', "The app's folder on the server (outside every web root)", isset($sug['dir']) ? $sug['dir'] : $was('dir'));
+    $field('data', 'The data folder (every vault, encrypted; outside the web root and the app)', isset($sug['data']) ? $sug['data'] : ($was('data') !== '' ? $was('data') : $s['dir'] . '-data'));
+    $field('public', "The domain's web root (public_html): a pointer index.php goes there", isset($sug['public']) ? $sug['public'] : $was('public'));
+    $field('url', "The site's address (checked after each deploy; blank = don't)", isset($sug['url']) ? $sug['url']
+        : ($was('url') !== '' ? $was('url') : (preg_match('#/domains/([A-Za-z0-9.-]+)/#', $s['public'], $m) ? 'https://' . $m[1] : '')));
+    $alts = isset($found['alts']) ? $found['alts'] : [];
+    $sodium = isset($found['sodium']) ? $found['sodium'] : [];
+    if (isset($found['php']))
+    {
+        DeploySay('PHP: Composer, the page build and xevault run on the server with it (the page itself runs with the PHP hPanel gives the domain)');
+        $say = function (string $p, string $v) use ($sodium) {
+            $how = isset($sodium[$p]) ? $sodium[$p] : '';
+            return "PHP $v" . ($how === 'yes' ? ' with sodium' : ($how === 'flag' ? ' (sodium loads with -d extension=sodium)' : ($how === 'no' ? ' without sodium' : '')));
+        };
+        DeployLine($found['php'] === '' ? "The server's plain php command wasn't found."
+            : "The server's plain php is " . $say('php', $found['php']) . (version_compare($found['php'], '8.2.0', '>=') ? '.' : ': too old (8.2 or newer needed).'));
+        foreach ($alts as $alt)
+            DeployLine('  ' . $alt . ': ' . $say($alt, DeployPhpVersion($alt)));
+        if ($alts)
+            DeployLine('Best: the version the site runs (hPanel → Advanced → PHP Configuration), with sodium.');
+    }
+    $phpDefault = !empty($sug['php']) ? $sug['php'] : ($was('php') !== '' ? $was('php') : 'php');
+    $field('php', 'Which PHP? (a version such as 8.3, or a command)', DeployPhpVersion($phpDefault) ?: $phpDefault,
+        function (string $a) use ($alts, $sodium) {
+            $r = DeployPhpChoice($a, $alts, $sodium);
+            if ($r === '' && $alts)
+                DeployErr("The server has no PHP $a with sodium (it has " . implode(', ', array_map('DeployPhpVersion', $alts)) . ').');
+            return $r;
+        });
+    $field('branch', 'The branch that goes live', $was('branch') !== '' ? $was('branch') : 'main');
+    return DeploySettings($s)[0];
+}
+
+function DeploySettingsFile(array $s): string
+{
+    $out = "<?php\n// Written by `php web/bin/deploy --setup` (run it again to change these). Git-ignored; nothing secret here: SSH uses\n// your key, and the server's secrets stay in web/config.php there.\nreturn [\n";
+    foreach (DEPLOY_SETTINGS as $k)
+        $out .= sprintf("    %-8s => %s,\n", var_export($k, true), var_export($s[$k], true));
+    return $out . "];\n";
+}
+
+function DeploySetupLocal(string $file): int
+{
+    if (!function_exists('stream_isatty') || !stream_isatty(STDIN))
+    {
+        DeployErr('Setup asks questions, so run it in a terminal: php web/bin/deploy --setup');
+        return 2;
+    }
+    $current = is_file($file) ? (array)(require $file) : [];
+    DeploySay($current ? "Changing $file (Enter keeps the value in brackets)" : 'Setting up deploys: a few questions, then web/deploy.php is saved (Enter takes the value in brackets)');
+    $probe = DeployWhich(['ssh']) === null ? null : function (string $ssh, int $port) {
+        return DeployProbe(['ssh' => $ssh, 'port' => $port]);
+    };
+    try
+    {
+        $s = DeploySetup('DeployAsk', $probe, $current);
+    }
+    catch (RuntimeException $e)
+    {
+        DeployErr($e->getMessage());
+        return 1;
+    }
+    $old = umask(0077);
+    $ok = @file_put_contents($file, DeploySettingsFile($s)) !== false;
+    umask($old);
+    if (!$ok)
+    {
+        DeployErr("Couldn't write $file.");
+        return 1;
+    }
+    DeploySay("Saved $file");
+    return 0;
+}
+
+/** The settings, checked; null (after saying what's wrong) when they won't do. */
+function DeployLoadSettings(string $file, array $o)
+{
+    list($s, $problems) = DeploySettings((array)(require $file));
+    if (isset($o['branch']) && is_string($o['branch']))
+    {
+        $s['branch'] = $o['branch'];
+        if (!DeployBranchOk($s['branch']))
+            $problems[] = '--branch: a branch name such as main.';
+    }
+    if ($problems)
+    {
+        DeployErr(basename($file) . ":\n    " . implode("\n    ", $problems));
+        return null;
+    }
+    if (empty($GLOBALS['deployLocalShell']) && DeployWhich(['ssh']) === null)
+    {
+        DeployErr("ssh isn't installed on this computer.");
+        return null;
+    }
+    return $s;
+}
+
+/** The --here arguments every server run takes. */
+function DeployHereArgs(array $s): array
+{
+    return ['--here', '--dir=' . $s['dir'], '--data=' . $s['data'], '--public=' . $s['public'], '--branch=' . $s['branch'], '--php=' . $s['php']];
+}
+
+function DeployInstall(array $o, string $file): int
+{
+    if (!function_exists('stream_isatty') || !stream_isatty(STDIN))
+    {
+        DeployErr('The install asks questions (the setup, on the server), so run it in a terminal: php web/bin/deploy --install');
+        return 2;
+    }
+    if (!is_file($file))
+    {
+        DeployLine('No web/deploy.php yet: a few questions first.');
+        if (($code = DeploySetupLocal($file)) !== 0)
+            return $code;
+    }
+    $s = DeployLoadSettings($file, $o);
+    if ($s === null)
+        return 2;
+    $root = dirname(dirname(__DIR__));
+    $repo = isset($o['repo']) && is_string($o['repo']) ? $o['repo'] : null;
+    if ($repo === null && DeployWhich(['git']) !== null && DeployRun(['git', '-C', $root, 'remote', 'get-url', 'origin'], $out, true) === 0)
+        $repo = DeployRepoFromRemote((string)$out);
+    $repo = $repo !== null ? $repo : 'acidtumbleweed/xe-vault';
+    if (!DeployRepoOk($repo))
+    {
+        DeployErr("--repo: owner/name on GitHub, not \"$repo\".");
+        return 2;
+    }
+    $host = substr($s['ssh'], strpos($s['ssh'], '@') + 1);
+    DeploySay("1. The copy of the app on $host ({$s['dir']})");
+    $r = DeployRemote($s, array_merge(DeployHereArgs($s), ['--install-step=clone', '--repo=' . $repo]), 900, $code);
+    if ($code === 255)
+        return DeploySshFailed($s);
+    if ($r === null || empty($r['ok']))
+    {
+        DeployErr(isset($r['error']) ? (string)$r['error'] : 'The clone step gave no answer; the lines above say why.');
+        return 1;
+    }
+    DeployLine(!empty($r['there']) ? "It's there already." : 'Cloned.');
+
+    DeploySay('2. Packages, pages and the web root');
+    $r = DeployRemote($s, array_merge(DeployHereArgs($s), ['--installing']), 900, $code);
+    if ($code === 255)
+        return DeploySshFailed($s);
+    if ($r === null || empty($r['ok']))
+    {
+        DeployErr('That did not finish; the lines above say why. Run php web/bin/deploy --install again once it is put right: it starts where it stopped.');
+        return 1;
+    }
+
+    if (empty($r['config']))
+    {
+        DeploySay("3. The setup, on the server: your name and the vault's password (asked twice, not shown, never kept)");
+        DeployLine("The password is typed straight into the server's terminal and stretched there; this script never sees it.");
+        $remote = 'cd ' . escapeshellarg($s['dir']) . ' && ' . DeployRemotePhp($s) . ' web/bin/xevault setup ' . escapeshellarg('--data=' . $s['data']);
+        if (DeploySshTty($s, $remote) !== 0)
+        {
+            DeployErr("The setup didn't finish. Run php web/bin/deploy --install again: the clone, packages and pages are there, and it goes straight to the setup.");
+            return 1;
+        }
+    }
+    else
+        DeployLine('3. The setup was done before (web/config.php is there' . (!empty($r['admin']) ? "; the admin is {$r['admin']}" : '') . ').');
+
+    DeploySay('4. Checks');
+    $r = DeployRemote($s, array_merge(DeployHereArgs($s), ['--check']), 300, $code);
+    $fails = $r === null || empty($r['ok']) ? 1 : 0;
+    if ($s['url'] !== '')
+    {
+        DeploySay("The site from outside ({$s['url']})");
+        $fails += DeployReport(DeployHttpChecks($s['url'], 'DeployGet'));
+    }
+    DeploySay($fails ? 'Installed, with things to look at above.' : 'Installed.');
+    DeployLine('Sign in' . ($s['url'] !== '' ? " at {$s['url']}/" : '') . ' with the name and password from the setup; 🛠 Server in the sidebar makes invite codes.');
+    DeployLine("In hPanel, the domain's PHP configuration: memory_limit 512M, post_max_size and upload_max_filesize 64M (a 20 MB file is sealed in memory); SSL on, with Force HTTPS.");
+    DeployLine('From now on, php web/bin/deploy brings each push of ' . $s['branch'] . ' to the site.');
+    return $fails ? 1 : 0;
+}
+
+function DeploySshFailed(array $s): int
+{
+    DeployErr("SSH couldn't connect to {$s['ssh']} on port {$s['port']}, or the connection dropped. Is SSH on in hPanel, with your key added?");
+    return 1;
+}
+
+function DeployLocal(array $o): int
+{
+    $root = dirname(dirname(__DIR__));
+    $file = isset($o['config']) && is_string($o['config']) ? $o['config'] : "$root/web/deploy.php";
+    if (!empty($o['install']))
+    {
+        try
+        {
+            return DeployInstall($o, $file);
+        }
+        catch (RuntimeException $e)
+        {
+            DeployErr($e->getMessage());
+            return 1;
+        }
+    }
+    if (!empty($o['setup']) || !is_file($file))
+    {
+        if (!is_file($file) && empty($o['setup']))
+            DeployLine('No web/deploy.php yet.');
+        if (($code = DeploySetupLocal($file)) !== 0)
+            return $code;
+        DeployLine('Next: php web/bin/deploy --install (the first time), or --check, --dry-run, then php web/bin/deploy');
+        return 0;
+    }
+    $s = DeployLoadSettings($file, $o);
+    if ($s === null)
+        return 2;
+    $mode = !empty($o['check']) ? 'check' : (!empty($o['dry-run']) ? 'dry-run' : (!empty($o['rollback']) ? 'rollback' : 'deploy'));
+    if (($mode === 'deploy' || $mode === 'dry-run') && empty($GLOBALS['deployNoFetch']) && DeployWhich(['git']) !== null)
+    {
+        // Commits you have that origin doesn't won't go out.
+        if (DeployRun(['git', '-C', $root, 'fetch', '--quiet', 'origin', $s['branch']], $out, true) === 0
+            && DeployRun(['git', '-C', $root, 'rev-parse', '--verify', '--quiet', $s['branch']], $out, true) === 0)
+        {
+            DeployRun(['git', '-C', $root, 'rev-list', '--count', "origin/{$s['branch']}..{$s['branch']}"], $n, true);
+            if ((int)$n > 0)
+                DeployErr("Your {$s['branch']} has " . (int)$n . ((int)$n === 1 ? ' commit' : ' commits') . " origin doesn't: they won't be deployed until you push them.");
+        }
+    }
+    $args = DeployHereArgs($s);
+    if ($mode !== 'deploy')
+        $args[] = "--$mode";
+    $host = substr($s['ssh'], strpos($s['ssh'], '@') + 1);
+    DeploySay(($mode === 'deploy' ? 'Deploying to ' : ucfirst(str_replace('-', ' ', $mode)) . ' on ') . "$host ({$s['dir']})");
+    $r = DeployRemote($s, $args, $mode === 'deploy' ? 900 : 300, $code);
+    if ($code === 255)
+        return DeploySshFailed($s);
+    $fails = $r === null || empty($r['ok']) ? 1 : 0;
+    if ($s['url'] !== '' && ($mode === 'check' || ($mode === 'deploy' && $fails === 0)))
+    {
+        DeploySay("The site from outside ({$s['url']})");
+        $fails += DeployReport(DeployHttpChecks($s['url'], 'DeployGet'));
+    }
+    if ($fails === 0 && $mode === 'deploy')
+        DeploySay('Done.');
+    return $fails ? 1 : 0;
+}
+
+function DeployMain(array $argv): int
+{
+    $o = DeployArgs($argv);
+    if (!empty($o['help']))
+    {
+        preg_match('#/\*\*(.*?)\*/#s', (string)file_get_contents(__FILE__), $m);
+        echo trim((string)preg_replace('/^\s*\* ?/m', '', $m[1])) . "\n";
+        return 0;
+    }
+    $GLOBALS['deployVerbose'] = !empty($o['verbose']);
+    if (empty($o['here']))
+        return DeployLocal($o);
+    // On the server, anything unexpected is said in words with exit 1 (PHP's own 255 would look like SSH failing).
+    try
+    {
+        return DeployHere($o);
+    }
+    catch (Throwable $e)
+    {
+        DeployErr('The deploy script stopped on the server: ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ').');
+        return 1;
+    }
+}
+
+if (!defined('XEVAULT_DEPLOY_LIB'))
+    exit(DeployMain($argv));

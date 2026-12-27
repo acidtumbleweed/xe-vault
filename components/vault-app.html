@@ -1,13 +1,17 @@
 <!-- The unlocked window and its dialogs: the same on a drive (pages/index.html) and on the web (pages/web.html). js/app.js draws it. -->
 <div class="app" data-app hidden>
     <aside class="side">
-        <h1 class="brand"><img src="/icon.png" alt="" width="26" height="26"> xe-vault</h1>
-        <p class="small muted drive-line" data-drive-line></p>
+        <!-- On a phone (app.css, max-width 640px) the sidebar is a top bar: this row, the search, the categories as chips, and the rest behind ☰. -->
+        <div class="side-top">
+            <h1 class="brand"><img src="/icon.png" alt="" width="26" height="26"> xe-vault</h1>
+            <p class="small muted drive-line" data-drive-line></p>
+            <button type="button" class="primary" data-cloud hidden title="An account on this server: a copy of this drive's vault online, synced with it (optional)">☁ Account</button>
+            <button type="button" class="menu" data-side-menu aria-label="Menu" aria-expanded="false" title="Account, sync, settings, lock">☰</button>
+        </div>
         <input type="search" class="search" placeholder="Search  ( / )" aria-label="Search passwords and files" data-search autocomplete="off" spellcheck="false">
         <nav class="cats" data-cats aria-label="Categories"></nav>
         <div class="side-foot">
             <button type="button" class="link" data-new-cat data-writable>＋ New category</button>
-            <button type="button" class="primary" data-cloud hidden title="An account on this server: a copy of this drive's vault online, synced with it (optional)">☁ Account</button>
             <button type="button" data-copy title="Copy everything xe-vault keeps here onto another drive, for a backup">⇄ Copy to another drive</button>
             <button type="button" data-sync-web data-drive-only hidden title="Make this drive and your account on an xe-vault web server the same, both ways">☁ Sync with the web</button>
             <button type="button" data-sync-drive data-web-only hidden title="Bring what's newer on your drive into this account (plug the drive in, pick its files)">💾 Sync from the drive</button>

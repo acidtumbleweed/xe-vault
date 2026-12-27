@@ -65,44 +65,37 @@ sign in. It can't open a vault, and neither can anyone who copies its disk.
 
 ## Putting it on Hostinger (or any PHP host)
 
-You need PHP 8.2 or newer with the `sodium` and `mbstring` extensions (Hostinger's PHP 8.2–8.4 have them), SSH
-access, Composer, and HTTPS on the (sub)domain. Say the site is `vault.example.com`, whose web root Hostinger gives
-you as `~/domains/vault.example.com/public_html`.
+You need PHP 8.2 or newer with the `sodium` and `mbstring` extensions, SSH access, git, Composer and HTTPS on the
+(sub)domain: a Hostinger Premium or Business web plan, or Cloud. The app lives in a folder of its own outside every
+web root (`~/xe-vault`), the vaults in another (`~/xe-vault-data`), and the domain's `public_html` holds only a
+two-line `index.php` and an `.htaccess` that point at the app, so nothing else is on the web.
 
-1. **Get the app, outside the web root**:
+**`php web/bin/deploy`** on your computer does it all over SSH, the same shape as the other sites' `bin/deploy.php`
+(without their database half: there is no database here):
 
-   ```bash
-   cd ~
-   git clone https://github.com/acidtumbleweed/xe-vault.git
-   cd xe-vault
-   composer install --no-dev
-   composer build
-   ```
+| Command (on your computer, in this repository) | What it does |
+|---|---|
+| `php web/bin/deploy --setup` | asks where the site is, looking at the server to suggest the answers (its domains, each PHP version and whether it loads sodium, copies of the app, what each `public_html` points at), and writes `web/deploy.php` (git-ignored; `web/deploy.example.php` shows it; nothing secret in it) |
+| `php web/bin/deploy --install` | the first install: `git clone` on the server, packages and pages, `public_html` pointed at the app (what was there moves to `public_html.old-<date>`, nothing deleted), then the setup in an SSH terminal (your name and the vault's password, typed on the server, stretched there, never kept), then the checks |
+| `php web/bin/deploy` | an update: pull `origin/main`, packages, pages (built beside the old ones, then swapped), the pointer looked at, then checks on the server and from outside |
+| `php web/bin/deploy --dry-run` | what an update would bring in (the commits and the files); changes nothing |
+| `php web/bin/deploy --check` | the live site checked: on the server (PHP, the code, packages and pages, the config, the data folder, the admin, the web root) and from outside (the page, HTTPS and its redirect, the security headers, the API, the files served fresh, nothing private served) |
+| `php web/bin/deploy --rollback` | the code as before the last deploy (the vaults aren't touched: the data folder is outside the app) |
 
-   (`composer` may be `php composer.phar` on some hosts.)
+Options: `--branch=NAME`, `--config=FILE` (another server's settings), `--repo=owner/name` (`--install`, when the
+server should clone another repository), `--verbose` (SSH says what it's doing). The script sends its own copy to the
+server over SSH each time, so the server never runs an older one; a deploy that fails at the packages or the pages
+puts the code back where it was. No password passes through it.
 
-2. **Set it up**: a data folder outside the web root, the config with a fresh pepper, and your own account, the
-   admin's. It asks for your name and the vault's password (typed twice, not shown; 10 characters or more, and
-   nothing can open the vault without it):
-
-   ```bash
-   php web/bin/xevault setup --data=$HOME/xe-vault-data
-   ```
-
-   (For a script that sets servers up: `--admin=<name>` with the password piped in on stdin.)
-
-3. **Point the web root at it**: only a two-line `index.php` and an `.htaccess` go there; the page's files are served
-   through them.
-
-   ```bash
-   php web/bin/xevault docroot ~/domains/vault.example.com/public_html
-   ```
-
-4. **Check PHP's settings** for the domain in hPanel (PHP configuration): `memory_limit` 512M (a 20 MB file is sealed
-   and checked in memory), `post_max_size` and `upload_max_filesize` at least 64M. Make sure HTTPS is on (Hostinger's
-   free certificate) and "force HTTPS" too.
-
-5. **Sign in** at `https://vault.example.com/` with the name and password from step 2, on your phone too. Your
+1. **In hPanel, once.** Advanced → SSH Access: on, with your computer's public key added (`ssh -p 65002
+   u123456789@<ip> echo ok` from a terminal says `ok`). Advanced → PHP Configuration for the domain: PHP 8.3 (or
+   8.4) with `sodium` and `mbstring` ticked, `memory_limit` 512M (a 20 MB file is sealed and checked in memory),
+   `post_max_size` and `upload_max_filesize` 64M. Security → SSL: the free certificate and **Force HTTPS**. That PHP
+   serves the page; the shell's plain `php` is often older, so the deploy script runs Composer, the build and the
+   setup with the version's own command (`/opt/alt/php83/usr/bin/php`), adding `-d extension=sodium` when that one
+   doesn't load sodium on the command line by itself: `--setup` sees which it needs.
+2. `php web/bin/deploy --setup`, then `php web/bin/deploy --install`.
+3. **Sign in** at `https://vault.example.com/` with the name and password from the setup, on your phone too. Your
    vault is empty; the sidebar has **🛠 Server**. Someone else gets an account through an invite code made there
    (**New invite code**, then **Copy link**: the link fills the code in on the sign-in page's "Create an account";
    they choose their own name and password, and their vault is made in their browser; one code, one account, good
@@ -114,10 +107,25 @@ you as `~/domains/vault.example.com/public_html`.
 
    The panel's "Who may make an account" is `php web/bin/xevault signup open|invite|off` on the server: `open` lets
    anyone who finds the page make an account, `off` lets nobody, `invite` is the default.
+4. **Updating**: push to `main`, then `php web/bin/deploy`. Nothing else: the data folder is untouched, and a
+   browser picks up the new files at its next load (it asks about each one every time: a page from a new version
+   never runs with a script kept from the old one).
 
-6. **Updating**: `cd ~/xe-vault && git pull && composer install --no-dev && composer build`. Nothing else: the data
-   folder is untouched, and a browser picks up the new files at its next load (it asks about each one every time:
-   a page from a new version never runs with a script kept from the old one).
+**By hand** instead (the script does these same steps), in an SSH session on the server with the right PHP first on
+the path (`export PATH=/opt/alt/php83/usr/bin:$PATH`, and `PHP_INI_SCAN_DIR` or `-d extension=sodium` when that
+PHP's command line lacks sodium):
+
+```bash
+cd ~ && git clone https://github.com/acidtumbleweed/xe-vault.git && cd xe-vault
+composer install --no-dev && composer build
+php web/bin/xevault setup --data=$HOME/xe-vault-data
+php web/bin/xevault docroot ~/domains/vault.example.com/public_html
+```
+
+The setup asks your name and the vault's password (typed twice, not shown; 10 characters or more, and nothing can
+open the vault without it); for a script that sets servers up, `--admin=<name>` with the password piped in on stdin.
+`docroot` writes the two pointer files (empty the folder of the host's placeholder first). An update is `git pull &&
+composer install --no-dev && composer build`.
 
 Other commands: `php web/bin/xevault admin [<name>]` (who the admin is; with a name, that account is the admin
 now), `accounts` (every account, with what it holds) and `remove <name> --yes`. Back up the data folder: it holds

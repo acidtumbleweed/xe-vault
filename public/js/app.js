@@ -136,6 +136,7 @@ function lock(reason = '') {
   state.shown.clear();
   state.q = '';
   closeDialogs();
+  setMenu(false);
   qs('[data-main]').replaceChildren();
   qs('[data-cats]').replaceChildren();
   appEl.hidden = true;
@@ -400,6 +401,18 @@ async function addMany(items, send) {
   if (errors.length) toast(`${done ? `${plural(done, 'file', 'files')} added. ` : ''}Not added: ${errors.join(' · ')}`, true);
   else if (done) toast(`${plural(done, 'file', 'files')} added to ${where()}.`);
 }
+
+/** On a phone the sidebar's buttons drop down from ☰ (app.css); a tap on one, on the list, or locking closes it. */
+const sideEl = qs('.side');
+const menuBtn = qs('[data-side-menu]');
+function setMenu(open) {
+  sideEl.classList.toggle('menu-open', open);
+  menuBtn.setAttribute('aria-expanded', String(open));
+}
+menuBtn.addEventListener('click', () => setMenu(!sideEl.classList.contains('menu-open')));
+qs('.side-foot').addEventListener('click', (e) => { if (e.target.closest('button')) setMenu(false); });
+qs('[data-main]').addEventListener('pointerdown', () => setMenu(false));
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sideEl.classList.contains('menu-open')) setMenu(false); });
 
 /** The whole main area takes dropped files. */
 const mainEl = qs('[data-main]');
