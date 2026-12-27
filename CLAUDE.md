@@ -113,9 +113,14 @@ no npm (Node is needed only to run the JS tests).
   write refused with `CANT_WRITE`; `ours(files)` keeps this app's files by their `webkitRelativePath`, so picking the
   drive itself, or any folder above `xe-vault/`, finds the vault and leaves other apps' items alone; where the File
   System Access API exists (`canHandle`: Chromium, Android included since Chrome 132; never Safari/Firefox) the
-  folder is a handle, `filesOfHandle` finds the vault under it, and `rememberDrive`/`rememberedDrives`/
-  `forgetRemembered` keep it in IndexedDB so the sign-in card lists "💾 <name>" buttons: one tap, `requestPermission`
-  inside it, the files read; nothing of the vault is stored) and the drive's password (`openDrive`), and opens the
+  folder is a handle: `vaultsUnder(handle)` finds every vault under it (the handle a drive, its xe-vault folder, or
+  the folder drives appear in), `filesOfVault` reads one, and `rememberDrive`/`rememberedDrives`/`forgetRemembered`
+  keep handles in IndexedDB (nothing of the vault); the card is then a scan, not a picker: `drawKnown` calls
+  `lookAt(handle)` on each remembered place with no prompt (`queryPermission`: 'ready' → the vaults found as
+  "💾 <drive> · n items" buttons, 'ask' → one tap and `requestPermission` first, 'gone' → not plugged in) and
+  nothing pops up until "Find the drive…" is pressed (`showDirectoryPicker`, else the hidden `webkitdirectory` input;
+  never clicked by the page itself, not even on the toggle or an empty submit). The sync dialog shares `drawKnown`
+  and `pickedFolder`) and the drive's password (`openDrive`), and opens the
   window read-only: `ui.opened` with `place.readonly`, which app.js honours everywhere a write starts (`canWrite()`:
   no add buttons, dialogs show without Save/Delete, drops and picks refused with `READ_ONLY`, `[data-writable]`
   elements hidden, `data-web-only` ones too, the saved line says so); no request is made to the server at all (the
@@ -164,7 +169,9 @@ no npm (Node is needed only to run the JS tests).
   web" making an account for the drive, the phone opening the drive read-only with `setInputFiles` of the
   `webkitdirectory` input (a folder path), the read-only window, ☁ Account opening the account, both sides edited,
   the merge, "Sync from the drive", an account made for a second drive from the phone, removed, linked again, and a
-  remembered drive through a handle (an OPFS folder stands in for the picker's, `rememberDrive` from the page)).
+  the scan through handles (OPFS folders stand in for the picker's: the root as "the folder drives appear in" with
+  two sticks under it, and a stick itself, both remembered with `rememberDrive` from the page; the rows, a tap, the
+  sync dialog's copy of the scan, forgetting).
   Chromium has `showDirectoryPicker`, so the e2e never clicks the folder button (a native dialog): it sets the
   hidden input's files instead.
   Releases

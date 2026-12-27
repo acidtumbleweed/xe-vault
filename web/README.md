@@ -29,10 +29,11 @@ sign in. It can't open a vault, and neither can anyone who copies its disk.
   are commands on the server (`php web/bin/xevault …`), and `xevault admin <name>` hands the place to another
   account.
 - **A drive, with or without an account**: "Open the vault on a drive" on the sign-in page opens a drive (the desktop
-  app's) in the browser alone: pick the drive (the page finds `xe-vault/vault.json` and the items under it; a browser
-  never shows a page the drives plugged in, so the pick is yours; in Chromium, computers and Android alike, the
-  drive's folder can be remembered in the browser, its name and the permission to read it, so one tap opens it next
-  time), type its password, and the vault is read here, read-only (a browser can't write a drive it's handed). The
+  app's) in the browser alone: find the drive (a browser never shows a page the drives plugged in, so the first pick
+  is yours: the drive, or the folder your drives appear in; the page finds `xe-vault/vault.json` and the items under
+  it; in Chromium, computers and Android alike, the place is remembered in the browser, its name and the permission
+  to read it, and from then on the card scans it and lists the vaults found there, one tap each, nothing popping up),
+  type its password, and the vault is read here, read-only (a browser can't write a drive it's handed). The
   server sees nothing: no request is made. "☁ Account", in that window, is the optional step: the drive signs in to
   an account without a name or password. The page makes a signing key pair from the drive's vault key (so the same
   drive, or a copy of it, is the same device everywhere, and nothing is added to the drive); the server keeps the

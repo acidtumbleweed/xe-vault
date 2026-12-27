@@ -14,7 +14,7 @@
 
 import { store } from './store.js';
 import { backend } from './backend-web.js';
-import { filesBackend, ours, canHandle, filesOfHandle, rememberedDrives, rememberDrive, forgetRemembered } from './backend-files.js';
+import { filesBackend, ours, canHandle, vaultsUnder, filesOfVault, lookAt, rememberedDrives, rememberDrive, forgetRemembered } from './backend-files.js';
 import * as fmt from './format.js';
 import * as dev from './device.js';
 import { sync, said, backendSide } from './sync.js';
@@ -45,7 +45,7 @@ function draw() {
   const choose = 'choose a name and a password for your vault: it\'s stretched in this browser and opens the vault here; the server never sees it.';
   const first = firstAdmin ? ' This server has no admin yet: the first account made becomes it.' : '';
   qs('[data-lead]').textContent = byDrive
-    ? 'Plug the drive with your vault into this phone or computer, pick it (the page finds the vault on it) and type the drive\'s password. The vault is opened in this browser alone, read-only: nothing is sent anywhere. An account on this server, for a copy online, is optional.'
+    ? `Plug the drive with your vault into this phone or computer, ${canHandle ? 'find it below (once: this browser then remembers where to look)' : 'pick it below'} and type the drive\'s password. The vault is opened in this browser alone, read-only: nothing is sent anywhere. An account on this server, for a copy online, is optional.`
     : creating
       ? (signup === 'open' ? 'C' + choose.slice(1) : `Type the invite code you were given, then ${choose}`) + first
       : 'Your passwords and files, encrypted in this browser before they go anywhere. Sign in to open your vault.';
@@ -190,7 +190,7 @@ function take(files, into, whole = false) {
 /** What was picked, in words: the drive's name, whether vault.json is there, how many items. */
 function pickedWords(map, opened = false, name = null) {
   const items = [...map.keys()].filter((n) => /\.xev$/i.test(n));
-  if (!map.size && !opened) return canHandle ? 'Nothing picked yet. Pick the drive itself: the page finds the vault on it.'
+  if (!map.size && !opened) return canHandle ? 'Nothing picked yet. A browser can\'t look at your drives until you point at them once: Find the drive, and pick the drive itself or the folder your drives appear in. This browser remembers the place, lists the vaults it finds there from then on, and nothing pops up.'
     : 'Nothing picked yet. Pick the drive itself (or its xe-vault folder): the page finds the vault on it. If your browser\'s picker shows files only, pick vault.json, then the files in com.acidtumbleweed.xevault.';
   const parts = [];
   if (map.has('vault.json')) parts.push(name ? `${name}: vault.json` : 'vault.json');
@@ -203,29 +203,59 @@ function drawDrive() {
   qs('[data-drive-remember-field]').hidden = !canHandle;
 }
 
-/**
- * A folder handle (the File System Access API): the browser's permission asked (inside the person's tap), the vault's
- * files found under it, taken into `into`. Answers the drive's name. A drive that isn't plugged in says so.
- */
-async function takeHandle(handle, into) {
+/** The browser's permission to read a remembered folder, asked inside the person's tap. */
+async function allowed(handle) {
   let perm = 'granted';
   try { perm = await handle.requestPermission({ mode: 'read' }); } catch { /* an older handle: try reading */ }
-  if (perm !== 'granted') throw new Error(`The browser wasn't allowed to read ${handle.name}.`);
-  let got;
-  try { got = await filesOfHandle(handle); } catch (e) {
-    if (e?.name === 'NotFoundError') throw new Error(`${handle.name} isn't plugged in, or its folder moved. Plug it in and try again, or pick it anew.`);
+  if (perm !== 'granted') throw new Error(`The browser wasn't allowed to read ${handle.name || 'that folder'}.`);
+}
+/** A vault found under a folder handle, taken into `into` (its files read). Answers the drive's name. */
+async function takeVault(found, into) {
+  let files;
+  try { files = await filesOfVault(found.vault); } catch (e) {
+    if (e?.name === 'NotFoundError') throw new Error(`${found.name} isn't plugged in any more, or its folder moved.`);
     throw e;
   }
-  take(got.files, into, true);
-  return got.name;
+  take(files, into, true);
+  return found.name;
 }
-/** The drives remembered in this browser, as buttons in `box` (one tap opens one; ✕ forgets it). */
-async function drawKnown(box, onPick) {
+const folderLabel = (name) => (name === 'folder' ? 'the folder you picked' : name);
+/** The vaults found, as buttons: one tap takes one. */
+const driveButtons = (drives, onPick) => drives.map((d) => h('button', { type: 'button', class: 'drive', title: `Open the vault on ${d.name}`, onclick: () => onPick(d) },
+  `💾 ${d.name}`, h('span', { class: 'what' }, d.items ? ` · ${plural(d.items, 'item', 'items')}` : ' · empty')));
+/**
+ * The scan: each folder this browser remembers (a drive, or the folder drives appear in) is looked at with no prompt,
+ * and the vaults found under it are buttons in `box`. A folder the browser must be allowed to read first says so (one
+ * tap, the browser's prompt, then the look); one that isn't plugged in says so too. ✕ forgets a folder; Look again looks.
+ */
+async function drawKnown(box, onPick, say) {
   const list = await rememberedDrives();
   box.hidden = !list.length;
-  box.replaceChildren(...list.map(({ name, handle }) => h('span', {},
-    h('button', { type: 'button', class: 'drive', title: `Open the vault on ${name} (the browser asks once to read it)`, onclick: () => onPick(name, handle) }, `💾 ${name}`),
-    h('button', { type: 'button', class: 'link forget', title: `Forget ${name} in this browser`, 'aria-label': `Forget ${name}`, onclick: async () => { await forgetRemembered(name); drawKnown(box, onPick); } }, '✕'))));
+  if (!list.length) { box.replaceChildren(); return; }
+  box.replaceChildren(h('p', { class: 'small muted' }, 'Looking at the drives this browser remembers…'));
+  const rows = await Promise.all(list.map(async ({ name, handle }) => ({ name, handle, ...(await lookAt(handle)) })));
+  const again = () => drawKnown(box, onPick, say);
+  box.replaceChildren(...rows.map((r) => {
+    const label = folderLabel(r.name);
+    const row = h('div', { class: 'known-row' });
+    if (r.state === 'ready' && r.drives.length) {
+      if (r.drives.length > 1 || r.drives[0].name !== r.name) row.append(h('span', { class: 'small muted' }, `Under ${label}:`));
+      row.append(...driveButtons(r.drives, onPick));
+    } else if (r.state === 'ready') {
+      row.append(h('span', { class: 'small muted' }, `💾 ${label}: no vault on it now.`));
+    } else if (r.state === 'ask') {
+      row.append(h('button', { type: 'button', class: 'drive', title: 'The browser asks once to read it; then the vaults on it show here', onclick: async () => {
+        try { await allowed(r.handle); } catch (e) { say(e.message); return; }
+        again();
+      } }, `💾 ${label}`, h('span', { class: 'what' }, ' · tap to look')));
+    } else if (r.state === 'gone') {
+      row.append(h('span', { class: 'small muted' }, `💾 ${label}: not plugged in.`));
+    } else {
+      row.append(h('span', { class: 'small muted' }, `💾 ${label}: the browser isn't allowed to read it. Forget it and find it again.`));
+    }
+    row.append(h('button', { type: 'button', class: 'link forget', title: `Forget ${label} in this browser`, 'aria-label': `Forget ${label}`, onclick: async () => { await forgetRemembered(r.name); again(); } }, '✕'));
+    return row;
+  }), h('div', { class: 'known-row' }, h('button', { type: 'button', class: 'link small', onclick: again }, 'Look again')));
 }
 /** The folder picker: the File System Access API's where it exists (a handle that can be remembered), else the input's. */
 async function pickFolder(input, got) {
@@ -234,12 +264,27 @@ async function pickFolder(input, got) {
   try { handle = await window.showDirectoryPicker({ id: 'xe-vault-drive', mode: 'read' }); } catch (e) { if (e?.name === 'AbortError') return; throw e; }
   await got(handle);
 }
+/**
+ * A folder just picked: the vaults under it. One is taken at once; several are listed in `box` to tap one; none is said.
+ * Remembered (the card's box ticked, or `remember`), it's in the scan from now on.
+ */
+async function pickedFolder(handle, box, onPick, say, remember) {
+  const found = await vaultsUnder(handle);
+  const where = handle.name || 'that folder';
+  if (remember) await rememberDrive(handle);
+  if (!found.length) say(`No vault under ${where}: no xe-vault folder with a vault.json in it.`);
+  else if (found.length === 1) await onPick(found[0]);
+  else say(`${plural(found.length, 'vault', 'vaults')} under ${where}: tap the drive to open.`);
+  if (remember) await drawKnown(box, onPick, say);
+  else if (found.length > 1) { box.hidden = false; box.replaceChildren(h('div', { class: 'known-row' }, h('span', { class: 'small muted' }, `Under ${where}:`), ...driveButtons(found, onPick))); }
+}
 
 const knownBox = qs('[data-drive-known]');
-const pickedKnown = async (name, handle) => {
+const sayDrive = (m) => { driveErr.textContent = m; };
+const pickedKnown = async (found) => {
   driveErr.textContent = '';
   try {
-    pickedName = await takeHandle(handle, picked);
+    pickedName = await takeVault(found, picked);
     drawDrive();
     qs('[data-drive-pw]').focus();
   } catch (e) { driveErr.textContent = e.message; }
@@ -251,9 +296,9 @@ qs('[data-drive-toggle]').addEventListener('click', async () => {
   driveForm.reset();
   draw();
   drawDrive();
-  await drawKnown(knownBox, pickedKnown);
-  if (!picked.size && !canHandle) driveFolder.click();
-  else focusFirst();
+  focusFirst();
+  // Nothing pops up: the scan of what this browser remembers, then the person's own pick.
+  await drawKnown(knownBox, pickedKnown, sayDrive);
 });
 qs('[data-drive-back]').addEventListener('click', () => {
   byDrive = false;
@@ -263,14 +308,9 @@ qs('[data-drive-back]').addEventListener('click', () => {
   draw();
   focusFirst();
 });
-qs('[data-drive-pick-folder]').addEventListener('click', () => pickFolder(driveFolder, async (handle) => {
+qs('[data-drive-pick-folder]').addEventListener('click', () => pickFolder(driveFolder, (handle) => {
   driveErr.textContent = '';
-  try {
-    pickedName = await takeHandle(handle, picked);
-    if (qs('[data-drive-remember]').checked) { await rememberDrive(handle); await drawKnown(knownBox, pickedKnown); }
-    drawDrive();
-    qs('[data-drive-pw]').focus();
-  } catch (e) { driveErr.textContent = e.message; }
+  return pickedFolder(handle, knownBox, pickedKnown, sayDrive, qs('[data-drive-remember]').checked);
 }).catch((e) => { driveErr.textContent = e.message; }));
 qs('[data-drive-pick]').addEventListener('click', () => driveFile.click());
 for (const input of [driveFile, driveFolder]) {
@@ -297,7 +337,7 @@ async function openDrive(fb, password) {
 driveForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   driveErr.textContent = '';
-  if (!picked.has('vault.json')) { driveErr.textContent = 'Pick the drive (or its xe-vault folder, or its vault.json) first.'; if (!canHandle) driveFolder.click(); return; }
+  if (!picked.has('vault.json')) { driveErr.textContent = `${canHandle ? 'Find' : 'Pick'} the drive first.`; return; }
   if (driveForm.password.value === '') { driveErr.textContent = 'Type the drive\'s password.'; qs('[data-drive-pw]').focus(); return; }
   ui.busy(driveForm, true, 'Opening the drive… a strong password takes a moment.');
   try {
@@ -483,9 +523,10 @@ async function dropOwnHead() {
   try { same = JSON.parse(await f.text()).id === drive.head.id; } catch { /* not a head: left for openDrive to refuse */ }
   if (same) syncPicked.delete('vault.json');
 }
-const syncKnown = async (name, handle) => {
-  qs('[data-sync-error]').textContent = '';
-  try { syncName = await takeHandle(handle, syncPicked); await dropOwnHead(); } catch (e) { qs('[data-sync-error]').textContent = e.message; }
+const saySync = (m) => { qs('[data-sync-error]').textContent = m; };
+const syncKnown = async (found) => {
+  saySync('');
+  try { syncName = await takeVault(found, syncPicked); await dropOwnHead(); } catch (e) { saySync(e.message); }
   drawSync();
 };
 qs('[data-sync-drive]').addEventListener('click', async () => {
@@ -498,10 +539,9 @@ qs('[data-sync-drive]').addEventListener('click', async () => {
   qs('[data-sync-summary]').hidden = true;
   drawSync();
   qs('[data-sync-dialog]').hidden = false;
-  await drawKnown(qs('[data-sync-known]'), syncKnown);
-  if (!syncPicked.size && !canHandle) syncFolder.click();
+  await drawKnown(qs('[data-sync-known]'), syncKnown, saySync);
 });
-qs('[data-sync-pick-folder]').addEventListener('click', () => pickFolder(syncFolder, (handle) => syncKnown(handle.name, handle)).catch((e) => { qs('[data-sync-error]').textContent = e.message; }));
+qs('[data-sync-pick-folder]').addEventListener('click', () => pickFolder(syncFolder, (handle) => { saySync(''); return pickedFolder(handle, qs('[data-sync-known]'), syncKnown, saySync, false); }).catch((e) => saySync(e.message)));
 qs('[data-sync-pick]').addEventListener('click', () => syncFiles.click());
 for (const input of [syncFiles, syncFolder]) {
   input.addEventListener('change', async () => {

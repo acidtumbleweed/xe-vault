@@ -18,11 +18,11 @@
         <form class="unlock" data-drive-form hidden autocomplete="off">
             <div class="known" data-drive-known hidden></div>
             <div class="picked">
-                <button type="button" data-drive-pick-folder>Pick the drive…</button>
-                <button type="button" data-drive-pick>…or its files</button>
+                <button type="button" data-drive-pick-folder>Find the drive…</button>
+                <button type="button" data-drive-pick>…or pick its files</button>
             </div>
             <p class="small muted" data-drive-picked>Nothing picked yet.</p>
-            <label class="check small" data-drive-remember-field hidden><input type="checkbox" name="remember" checked data-drive-remember> Remember this drive in this browser: its folder's name and the browser's permission to read it, nothing of the vault. Next time, one tap opens it.</label>
+            <label class="check small" data-drive-remember-field hidden><input type="checkbox" name="remember" checked data-drive-remember> Remember the place in this browser: the folder's name and the browser's permission to read it, nothing of the vault. The vaults found there are listed here from then on.</label>
             <label class="field">The drive's password <input type="password" name="password" autocomplete="current-password" spellcheck="false" data-drive-pw></label>
             <p class="small bad-text" data-drive-error></p>
             <div class="buttons"><button type="button" class="link" data-drive-back>Back</button><span class="grow small muted" data-busy></span><button type="submit" class="primary" data-drive-go>Open the drive</button></div>
@@ -82,7 +82,7 @@
             <p class="small muted">What's newer on the drive comes into this account, record by record: a password edited there, a file added there. What was deleted on either side stays deleted. The drive isn't changed from here (the desktop app syncs both ways).</p>
             <p class="small muted">Plug the drive in and pick everything in its <code>xe-vault/com.acidtumbleweed.xevault</code> folder (passwords.xev and the file-….xev)<span data-sync-need-head>, and <code>xe-vault/vault.json</code> as well, to open them</span>. You can pick in more than one go.</p>
             <div class="known" data-sync-known hidden></div>
-            <div class="picked"><button type="button" data-sync-pick-folder>Pick the drive…</button><button type="button" data-sync-pick>…or its files</button></div>
+            <div class="picked"><button type="button" data-sync-pick-folder>Find the drive…</button><button type="button" data-sync-pick>…or pick its files</button></div>
             <p class="small muted" data-sync-picked>Nothing picked yet.</p>
             <label class="field" data-sync-pw-field>The drive's password <input type="password" name="password" autocomplete="off" spellcheck="false"></label>
             <p class="small summary" data-sync-summary hidden></p>

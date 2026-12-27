@@ -73,10 +73,11 @@ The same vault can live on a web host and be opened from a browser on any device
 window, and the same rule that nothing leaves the browser in the clear. The password is stretched in the browser,
 the key opened there, every item encrypted there; the server keeps encrypted files and a one-way hash to recognise
 you at sign-in, and can't open a vault. An account is optional. **Open the vault on a drive** needs none: plug the
-drive into the phone or computer, pick it (the page finds `xe-vault/vault.json` and the items on it; in Chrome, on a
-computer or on Android, the drive can be remembered in the browser so that next time one tap opens it) and type the
-drive's password, and the vault is opened in the browser alone, read-only: nothing is sent anywhere, and a browser
-can read a drive it's handed but not write it. **☁ Account**, in that window's sidebar, is the step up: the drive
+drive into the phone or computer, find it once (a browser can't look at your drives until you point at them: pick the
+drive, or the folder your drives appear in; the page finds `xe-vault/vault.json` and the items under it; in Chrome,
+on a computer or on Android, the place is remembered in the browser, and from then on the card lists the vaults it
+finds there, with nothing popping up) and type the drive's password, and the vault is opened in the browser alone,
+read-only: nothing is sent anywhere, and a browser can read a drive it's handed but not write it. **☁ Account**, in that window's sidebar, is the step up: the drive
 signs in to an account on the server (a key made from its vault key: no name, no password, nothing stored on the
 phone), or an account is made for the drive (as the server's sign-up rule allows), or the drive is linked to an
 account you have; what's on the drive is synced into it, and the window switches to the account, which can be

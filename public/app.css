@@ -194,9 +194,10 @@ input[type=password], input[data-secret] { font-family: var(--mono); letter-spac
 /* region a drive as the way in, syncing (web.js, vault.js) */
 .picked { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .picked span { overflow-wrap: anywhere; }
-.known { display: flex; flex-wrap: wrap; gap: 8px; }
-.known span { display: inline-flex; align-items: center; gap: 2px; }
-.known .forget { padding: 4px 8px; }
+.known { display: flex; flex-direction: column; gap: 6px; }
+.known-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.known .drive .what { font-weight: normal; color: var(--muted); }
+.known .forget { padding: 2px 6px; }
 .check { display: flex; gap: 8px; align-items: flex-start; }
 .check input { margin-top: 3px; flex: none; }
 .first-use { display: flex; flex-direction: column; gap: 10px; padding: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; }

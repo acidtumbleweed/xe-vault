@@ -6,7 +6,8 @@
 // person hands it the drive (a folder pick finds the vault anywhere under it, `ours`), and where the File System
 // Access API exists (Chromium: computers, and Android since Chrome 132; not Safari or Firefox) the drive's folder
 // handle can be remembered in this browser (IndexedDB: the folder's name and the browser's permission to read it,
-// nothing of the vault), so next time one tap and the browser's permission prompt open it (`filesOfHandle`).
+// nothing of the vault): the drive, or the folder drives appear in. From then on the page scans what it was allowed to
+// look at (`lookAt`, `vaultsUnder`) and lists the vaults it finds there, so nothing pops up until the person asks.
 
 import * as fmt from './format.js';
 
@@ -66,30 +67,62 @@ export function ours(files) {
 export const canHandle = typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function';
 
 /**
- * The vault's files under a folder handle: the handle may be the drive itself, its xe-vault folder, or a folder with
- * the drive in it (the first xe-vault/vault.json found wins). Returns {name: the handle's, files}; throws when none is there.
+ * The vaults under a folder handle: the handle may be a drive (xe-vault/vault.json on it), its xe-vault folder itself,
+ * or the folder drives appear in (/run/media/<you>, /media, /Volumes, a phone's storage: each drive under it with a vault
+ * counts). Answers [{name: the drive's folder, vault: its xe-vault folder's handle, items: how many .xev}], by name.
  */
-export async function filesOfHandle(dir) {
-  const vault = await findVault(dir);
-  if (!vault) throw new Error(`No vault on ${dir.name}: no xe-vault folder with a vault.json in it.`);
-  const files = [await (await vault.getFileHandle('vault.json')).getFile()];
-  let items = null;
-  try { items = await vault.getDirectoryHandle('com.acidtumbleweed.xevault'); } catch { /* no items yet */ }
-  if (items) for await (const [name, h] of items) if (h.kind === 'file' && /^[a-z0-9-]+\.xev$/i.test(name)) files.push(await h.getFile());
-  return { name: dir.name, files };
-}
-async function findVault(dir) {
-  const has = async (d, name) => { try { await d.getFileHandle(name); return true; } catch { return false; } };
-  const sub = async (d, name) => { try { return await d.getDirectoryHandle(name); } catch { return null; } };
-  if (await has(dir, 'vault.json')) return dir;
-  const own = await sub(dir, 'xe-vault');
-  if (own && await has(own, 'vault.json')) return own;
+export async function vaultsUnder(dir) {
+  const own = await vaultIn(dir);
+  if (own) return [own];
+  const out = [];
   for await (const [, h] of dir) {
     if (h.kind !== 'directory') continue;
-    const deeper = await sub(h, 'xe-vault');
-    if (deeper && await has(deeper, 'vault.json')) return deeper;
+    const v = await vaultIn(h);
+    if (v) out.push(v);
   }
-  return null;
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+/** The vault in a folder: the folder is xe-vault itself (vault.json in it) or holds xe-vault/vault.json; else null. */
+async function vaultIn(dir) {
+  const has = async (d, name) => { try { await d.getFileHandle(name); return true; } catch { return false; } };
+  let vault = null;
+  if (await has(dir, 'vault.json')) vault = dir;
+  else { try { const sub = await dir.getDirectoryHandle('xe-vault'); if (await has(sub, 'vault.json')) vault = sub; } catch { /* no xe-vault folder */ } }
+  if (!vault) return null;
+  let items = 0;
+  for (const h of await itemHandles(vault)) if (h) items++;
+  return { name: dir.name || vault.name, vault, items };
+}
+async function itemHandles(vault) {
+  const out = [];
+  try { for await (const [name, h] of await vault.getDirectoryHandle('com.acidtumbleweed.xevault')) if (h.kind === 'file' && /^[a-z0-9-]+\.xev$/i.test(name)) out.push(h); } catch { /* no items yet */ }
+  return out;
+}
+/** A vault's files from its xe-vault folder's handle: vault.json and the items. */
+export async function filesOfVault(vault) {
+  const files = [await (await vault.getFileHandle('vault.json')).getFile()];
+  for (const h of await itemHandles(vault)) files.push(await h.getFile());
+  return files;
+}
+/** The first vault's files under a folder handle: {name, files}; throws when none is there. */
+export async function filesOfHandle(dir) {
+  const [first] = await vaultsUnder(dir);
+  if (!first) throw new Error(`No vault on ${dir.name || 'that folder'}: no xe-vault folder with a vault.json in it.`);
+  return { name: first.name, files: await filesOfVault(first.vault) };
+}
+/**
+ * What a remembered folder shows right now, with no prompt: {state, drives}. 'ready': the browser may read it (its
+ * permission was kept) and `drives` is what's under it now; 'ask': a tap and the browser's prompt come first; 'gone':
+ * not plugged in, or moved; 'denied'. This is the scan a page can do by itself: look where it was once allowed to.
+ */
+export async function lookAt(handle) {
+  let perm = 'prompt';
+  try { perm = await handle.queryPermission({ mode: 'read' }); } catch { /* no such method: ask */ }
+  if (perm === 'denied') return { state: 'denied', drives: [] };
+  if (perm !== 'granted') return { state: 'ask', drives: [] };
+  try { return { state: 'ready', drives: await vaultsUnder(handle) }; } catch (e) {
+    return { state: e?.name === 'NotFoundError' ? 'gone' : 'ask', drives: [] };
+  }
 }
 
 const DB = 'xe-vault';
@@ -123,7 +156,7 @@ export async function rememberedDrives() {
   } catch { return []; }
 }
 /** Remembers a drive's folder handle under its name (a handle is what the browser lets a page keep; no path, no contents). */
-export const rememberDrive = (handle) => tx('readwrite', (s) => s.put(handle, handle.name));
+export const rememberDrive = (handle) => tx('readwrite', (s) => s.put(handle, handle.name || 'folder'));
 export const forgetRemembered = (name) => tx('readwrite', (s) => s.delete(name));
 
 // endregion
