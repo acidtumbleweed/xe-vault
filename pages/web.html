@@ -2,7 +2,13 @@
 <div class="lock" data-lock>
     <div class="lock-card">
         <h1 class="brand"><img src="/icon.png" alt="" width="36" height="36"> xe-vault</h1>
-        <p class="lead" data-lead>Your passwords and files, encrypted in this browser before they go anywhere. Sign in to open your vault.</p>
+        <p class="lead" data-lead>Your passwords and files, encrypted in this browser before they go anywhere.</p>
+        <!-- Two ways in, the drive first (it needs no account): a big button, then the account's form under "or". -->
+        <div class="way" data-drive-switch>
+            <button type="button" class="primary big" data-drive-toggle>💾 Open the vault on your drive</button>
+            <p class="small muted">Plug the drive in: the vault opens in this browser alone, read-only, no account needed.</p>
+            <p class="or" data-or>or sign in to an account</p>
+        </div>
         <form class="unlock" data-signin>
             <label class="field">Name <input name="name" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="40" data-name></label>
             <label class="field" data-code-field hidden>Invite code <input name="code" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" data-code></label>
@@ -13,7 +19,6 @@
             <div class="buttons"><span class="grow small muted" data-busy></span><button type="submit" class="primary" data-go>Sign in</button></div>
         </form>
         <p class="small muted lock-note" data-switch hidden><button type="button" class="link" data-toggle>New here? Create an account</button></p>
-        <p class="small muted lock-note" data-drive-switch><button type="button" class="link" data-drive-toggle>💾 Open the vault on a drive instead (no account needed)</button></p>
         <!-- A drive plugged into this phone or computer, opened in this browser alone (js/backend-files.js): its xe-vault folder picked, or its files; the drive's password. -->
         <form class="unlock" data-drive-form hidden autocomplete="off">
             <div class="known" data-drive-known hidden></div>

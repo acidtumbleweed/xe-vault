@@ -48,10 +48,12 @@ function draw() {
     ? `Plug the drive with your vault into this phone or computer, ${canHandle ? 'find it below (once: this browser then remembers where to look)' : 'pick it below'} and type the drive\'s password. The vault is opened in this browser alone, read-only: nothing is sent anywhere. An account on this server, for a copy online, is optional.`
     : creating
       ? (signup === 'open' ? 'C' + choose.slice(1) : `Type the invite code you were given, then ${choose}`) + first
-      : 'Your passwords and files, encrypted in this browser before they go anywhere. Sign in to open your vault.';
+      : 'Your passwords and files, encrypted in this browser before they go anywhere.';
   qs('[data-switch]').hidden = byDrive || signup === null || signup === 'off';
   qs('[data-toggle]').textContent = creating ? 'I have an account: sign in' : 'New here? Create an account';
+  // The drive's way in stands first, as a button of its own; the account's form follows under "or".
   qs('[data-drive-switch]').hidden = byDrive;
+  qs('[data-or]').textContent = creating ? 'or make an account on this server' : 'or sign in to an account';
   form.hidden = byDrive;
   driveForm.hidden = !byDrive;
   err.textContent = '';

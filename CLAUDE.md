@@ -134,8 +134,9 @@ no npm (Node is needed only to run the JS tests).
   name + drive password also sign in; named `drive-<10 hex>` unless named; the sign-up rule and invites hold;
   `Admin::Claim` too), and, signed in, `/api/devices` (list), `/api/devices/add` (link: signature + sealed key; one
   drive opens one account), `/api/devices/remove`, `/api/account/rename` (`Accounts::Rename`: the names index moves,
-  the id stays). On the web page (web.js) **the drive comes first and the account is optional**: "Open the vault on a
-  drive" takes the drive's files (`backend-files.js`: `filesBackend(files)` is a read-only backend over them, every
+  the id stays). On the web page (web.js) **the drive comes first and the account is optional**: "💾 Open the vault on
+  your drive" is the sign-in card's first and biggest button (`.way`, `button.big`; the account's form follows under
+  an "or" line, `[data-or]`, which says "make an account" on an invite link) and takes the drive's files (`backend-files.js`: `filesBackend(files)` is a read-only backend over them, every
   write refused with `CANT_WRITE`; `ours(files)` keeps this app's files by their `webkitRelativePath`, so picking the
   drive itself, or any folder above `xe-vault/`, finds the vault and leaves other apps' items alone; where the File
   System Access API exists (`canHandle`: Chromium, Android included since Chrome 132; never Safari/Firefox) the

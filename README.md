@@ -72,7 +72,7 @@ password, so every xe app's things and your passwords travel together on one sti
 The same vault can live on a web host and be opened from a browser on any device, your phone included: the same
 window, and the same rule that nothing leaves the browser in the clear. The password is stretched in the browser,
 the key opened there, every item encrypted there; the server keeps encrypted files and a one-way hash to recognise
-you at sign-in, and can't open a vault. An account is optional. **Open the vault on a drive** needs none: plug the
+you at sign-in, and can't open a vault. An account is optional. **Open the vault on your drive** (the sign-in page's first button) needs none: plug the
 drive into the phone or computer, find it once (a browser can't look at your drives until you point at them: pick the
 drive, or the folder your drives appear in; the page finds `xe-vault/vault.json` and the items under it; in Chrome,
 on a computer or on Android, the place is remembered in the browser, and from then on the card lists the vaults it

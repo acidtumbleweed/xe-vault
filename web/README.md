@@ -28,7 +28,7 @@ sign in. It can't open a vault, and neither can anyone who copies its disk.
   terminal, stretched there, and not kept anywhere; everything after that happens in the browser. The same things
   are commands on the server (`php web/bin/xevault …`), and `xevault admin <name>` hands the place to another
   account.
-- **A drive, with or without an account**: "Open the vault on a drive" on the sign-in page opens a drive (the desktop
+- **A drive, with or without an account**: "💾 Open the vault on your drive", the sign-in page's first and biggest button, opens a drive (the desktop
   app's) in the browser alone: find the drive (a browser never shows a page the drives plugged in, so the first pick
   is yours: the drive, or the folder your drives appear in; the page finds `xe-vault/vault.json` and the items under
   it; in Chromium, computers and Android alike, the place is remembered in the browser, its name and the permission
