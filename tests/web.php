@@ -367,7 +367,7 @@ test('the web routes on php -S: join, sign in, the vault behind the session, the
         same(200, $status, 'the join page is the same page');
         [$status, $d] = $call('GET', '/js/app.js', null, []);
         same(200, $status);
-        ok(str_contains($hdr($d, 'Content-Type'), 'application/javascript') && str_contains($hdr($d, 'Cache-Control'), 'max-age=3600') && $hdr($d, 'ETag') !== '', json_encode($d['headers']));
+        ok(str_contains($hdr($d, 'Content-Type'), 'application/javascript') && str_contains($hdr($d, 'Cache-Control'), 'no-cache') && !str_contains($hdr($d, 'Cache-Control'), 'max-age') && $hdr($d, 'ETag') !== '', json_encode($d['headers']));
         $etag = trim(substr($hdr($d, 'ETag'), 5));
         [$status] = $call('GET', '/js/app.js', null, ["If-None-Match: $etag"]);
         same(304, $status);

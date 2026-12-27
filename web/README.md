@@ -115,7 +115,8 @@ you as `~/domains/vault.example.com/public_html`.
    anyone who finds the page make an account, `off` lets nobody, `invite` is the default.
 
 6. **Updating**: `cd ~/xe-vault && git pull && composer install --no-dev && composer build`. Nothing else: the data
-   folder is untouched, the browsers pick up the new files within the hour (they're cached for one).
+   folder is untouched, and a browser picks up the new files at its next load (it asks about each one every time:
+   a page from a new version never runs with a script kept from the old one).
 
 Other commands: `php web/bin/xevault admin [<name>]` (who the admin is; with a name, that account is the admin
 now), `accounts` (every account, with what it holds) and `remove <name> --yes`. Back up the data folder: it holds

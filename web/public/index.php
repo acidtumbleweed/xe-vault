@@ -135,7 +135,9 @@ if (str_starts_with($path, '/api/') && $localApp)
     }
 }
 
-// The page's files: only these, from public/, cached for an hour (they change with a release, and the page's HTML is never cached).
+// The page's files: only these, from public/. Asked about on every load (no-cache + ETag: a 304 when unchanged), never kept
+// for a while: the page's HTML isn't cached, and a page from a new release with a script kept from the old one dies on the
+// first element the old script expects (it happened, in xe-developer's preview window after a pull).
 if ($method === 'GET' && preg_match('~^/(js/[a-z0-9-]+\.js|vendor/[a-z0-9-]+\.js|app\.css|icon\.png)$~', $path, $m))
 {
     $file = "$base/public/$m[1]";
@@ -143,7 +145,7 @@ if ($method === 'GET' && preg_match('~^/(js/[a-z0-9-]+\.js|vendor/[a-z0-9-]+\.js
         Http::JsonOut(['error' => 'No such thing.'], 404);
     $types = ['js' => 'application/javascript; charset=utf-8', 'css' => 'text/css; charset=utf-8', 'png' => 'image/png'];
     $etag = '"' . md5(filemtime($file) . ':' . filesize($file)) . '"';
-    header('Cache-Control: private, max-age=3600');
+    header('Cache-Control: private, no-cache');
     header("ETag: $etag");
     if (($_SERVER['HTTP_IF_NONE_MATCH'] ?? '') === $etag)
     {

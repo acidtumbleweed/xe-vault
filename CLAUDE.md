@@ -41,7 +41,9 @@ no npm (Node is needed only to run the JS tests).
   gets `{token}` from a sign-in instead of a cookie, CORS for that origin (and an OPTIONS preflight), and 403 for
   `/api/head/put`, `/api/account/rename` and `/api/admin*`; any other origin is refused as before), `Limits.php` (five free misses, then 1, 2, 4… 60 minutes, per name and per address; `Wait` →
   429), `Config.php` (web/config.php, never committed; `XEVAULT_WEB_CONFIG` for tests; the data folder must be
-  outside the web root). The front controller, the CLI and tests/web.php load `web/autoload.php`: Composer's
+  outside the web root). The page's files are served with `Cache-Control: private, no-cache` + an ETag (a 304 when
+  unchanged), never a max-age: the HTML is never cached, so a cached script from before a pull ran against a new page
+  once and died on the first element it missed. The front controller, the CLI and tests/web.php load `web/autoload.php`: Composer's
   autoloader, and a fallback for `XeVault\Web\` when vendor/ was dumped before web/src existed (a pull without
   `composer install`: that broke a release's `composer test` once). Security headers and the stricter CSP (`default-src 'none'`) are set in the front
   controller; POSTs need the page's header and `Sec-Fetch-Site`/`Origin` from this site. A password change goes

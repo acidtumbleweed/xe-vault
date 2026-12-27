@@ -190,7 +190,8 @@ function take(files, into, whole = false) {
 /** What was picked, in words: the drive's name, whether vault.json is there, how many items. */
 function pickedWords(map, opened = false, name = null) {
   const items = [...map.keys()].filter((n) => /\.xev$/i.test(n));
-  if (!map.size && !opened) return `Nothing picked yet. Pick the drive itself${canHandle ? '' : ' (or its xe-vault folder)'}: the page finds the vault on it.`;
+  if (!map.size && !opened) return canHandle ? 'Nothing picked yet. Pick the drive itself: the page finds the vault on it.'
+    : 'Nothing picked yet. Pick the drive itself (or its xe-vault folder): the page finds the vault on it. If your browser\'s picker shows files only, pick vault.json, then the files in com.acidtumbleweed.xevault.';
   const parts = [];
   if (map.has('vault.json')) parts.push(name ? `${name}: vault.json` : 'vault.json');
   else parts.push(opened ? 'the drive you opened' : 'no vault.json yet (it opens the items)');
