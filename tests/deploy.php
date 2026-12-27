@@ -55,6 +55,12 @@ test('deploy: what it parses', function () {
     same('/tmp/x.git', DeployCloneUrl('/tmp/x.git'));
     ok(DeployRepoOk('a/b') && DeployRepoOk('/tmp/o.git') && !DeployRepoOk('a/../b') && !DeployRepoOk('a b'));
     ok(DeployUnder('/home/u/d/x', '/home/u/d') && DeployUnder('/home/u/d', '/home/u/d/') && !DeployUnder('/home/u/dx', '/home/u/d') && !DeployUnder('/x', ''));
+    // Response headers: names lowercased, a repeated name keeps every value (Hostinger adds a second content-security-policy).
+    $h = [];
+    foreach (["HTTP/2 200 \r\n", "Content-Type: text/html; charset=UTF-8\r\n", "content-security-policy: default-src 'none'; script-src 'self'\r\n",
+        "content-security-policy: upgrade-insecure-requests\r\n", "Server: hcdn\r\n", "\r\n"] as $line)
+        DeployHeaderLine($h, $line);
+    same(['content-type' => 'text/html; charset=UTF-8', 'content-security-policy' => "default-src 'none'; script-src 'self', upgrade-insecure-requests", 'server' => 'hcdn'], $h);
     same('', DeploySaid("  \n"));
     same(': The page isn\'t built: run composer build on the server.', DeploySaid("<b>The page isn't built: run composer build on the server.</b>\nmore\n"));
 });
@@ -153,6 +159,8 @@ test('deploy: the site seen from outside, against a fake site', function () {
     $site = function (array $over = []) {
         return function (string $url) use ($over): array {
             $path = (string)parse_url($url, PHP_URL_PATH);
+            if (isset($over[$url]))
+                return $over[$url];
             if (isset($over[$path]))
                 return $over[$path];
             if (parse_url($url, PHP_URL_SCHEME) === 'http')
@@ -169,6 +177,12 @@ test('deploy: the site seen from outside, against a fake site', function () {
     $levels = fn(array $r) => array_count_values(array_column($r, 0));
     $r = DeployHttpChecks('https://v.example.com', $site());
     same(['ok' => 7], $levels($r), json_encode($r));
+    // The host's own policy beside the app's (as Hostinger sends them, joined by DeployHeaderLine): still the app's, and the other named.
+    $r = DeployHttpChecks('https://v.example.com', $site(['https://v.example.com/' => [200, ['content-security-policy' => "default-src 'none'; script-src 'self', upgrade-insecure-requests", 'strict-transport-security' => 'max-age=1'], '<html>xe-vault</html>']]));
+    same(['ok' => 7], $levels($r), json_encode($r));
+    ok(str_contains($r[1][1], "default-src 'none'") && str_contains($r[1][1], 'the host adds its own policy: upgrade-insecure-requests'), $r[1][1]);
+    $r = DeployHttpChecks('https://v.example.com', $site(['https://v.example.com/' => [200, ['content-security-policy' => 'upgrade-insecure-requests', 'server' => 'hcdn'], '<html>xe-vault</html>']]));
+    ok($r[1][0] === 'warn' && str_contains($r[1][1], 'headers that came: content-security-policy, server'), $r[1][1]);
     // http://, open sign-ups and no admin yet, an hour's caching: warnings.
     $r = DeployHttpChecks('http://v.example.com', $site(['/' => [200, [], '<html>x</html>'], '/api/me' => [200, [], json_encode(['name' => null, 'signup' => 'open', 'firstAdmin' => true])],
         '/js/app.js' => [200, ['cache-control' => 'max-age=3600'], '']]));

@@ -318,6 +318,10 @@ test('limits: after five misses a key waits, longer each time; a success clears 
 });
 
 test('the web routes on php -S: join, sign in, the vault behind the session, the quota, the admin\'s, a new password, out', function () use ($tmp) {
+    // The server is another process on the real clock, so this test runs on it too: an invite made here on the frozen
+    // 2026-12-20 ran out on the server's 2026-12-27 and the whole test failed by the calendar.
+    $frozen = Clock::$now;
+    Clock::$now = null;
     web_config();
     foreach (Accounts::All() as $row)
         Accounts::Remove($row['name']);
@@ -643,6 +647,7 @@ test('the web routes on php -S: join, sign in, the vault behind the session, the
     {
         proc_terminate($proc);
         proc_close($proc);
+        Clock::$now = $frozen;
     }
 });
 

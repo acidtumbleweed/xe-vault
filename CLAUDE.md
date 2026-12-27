@@ -63,7 +63,11 @@ no npm (Node is needed only to run the JS tests).
   pointer (`DeployPointer`: index.php requiring this app's web/public/index.php, plus .htaccess), config 0600 / data
   0700, the server checks (`DeployServerChecks`), then from outside (`DeployHttpChecks`: the page, CSP, HSTS, the
   http→https redirect, /api/me (open sign-ups and no admin are warnings), no-cache on /js/app.js, private paths not
-  served); `.deploy-last.json` in the app folder is what `--rollback` reads. No PHP 8-only syntax in it (an old server
+  served; `DeployHeaderLine` keeps a repeated response header's every value, joined by ", ": Hostinger adds its own
+  `content-security-policy: upgrade-insecure-requests` beside the app's, and the check once read only that one and
+  warned that the app's was missing; its CDN (`server: hcdn`) sits in front, doesn't keep the page's files
+  (`private, no-cache` → always MISS) but answers no 304 either, so every load downloads them again); `.deploy-last.json`
+  in the app folder is what `--rollback` reads. No PHP 8-only syntax in it (an old server
   PHP must be able to say which PHP to use). `phpxe-web.json` (the
   root) declares this web side for the tools, the way phpxe-desktop.json declares the desktop app: docroot
   web/public, entry, `env` XEVAULT_WEB_CONFIG under `{local}` = .phpxe-web/ (gitignored), `setup` = `xevault setup
@@ -181,7 +185,9 @@ no npm (Node is needed only to run the JS tests).
   then tests/web.php and tests/deploy.php: the deploy script's pieces against a fake server and a fake site, and its
   server side for real in a temp clone from a bare origin (clone, the first deploy with the pointer and a stray moved
   aside, the setup, --check, a commit seen by --dry-run, a changed file refused, the deploy, --rollback) with ssh
-  replaced by `sh -c` (`$GLOBALS['deployLocalShell']`) and Composer offline on a copied vendor/)
+  replaced by `sh -c` (`$GLOBALS['deployLocalShell']`) and Composer offline on a copied vendor/; the tests freeze
+  `Clock::$now` at 2026-12-20, but a test that talks to a php -S server runs on the real clock (the server does:
+  an invite made on the frozen day ran out there a week later and the routes test failed by the calendar))
   then `node --test tests/js/*.test.mjs` (format, document and its merge, device, sync (in-memory backends with
   409s, both ways with different keys and one way from picked Files: it caught a reseal that zeroed a file's bytes
   before sealing), and compat: PHP's Vault and the JS open each other's

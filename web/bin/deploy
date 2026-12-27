@@ -210,6 +210,20 @@ function DeployReport(array $checks): int
 // ---------------------------------------------------------------------------------------------------------------
 
 /** GET without following redirects: [status, headers (lower-case names), body]; status 0 = no answer. */
+/**
+ * One response header line into $h (names lowercased). A name that comes twice keeps both values, joined with ", ":
+ * Hostinger adds its own `content-security-policy: upgrade-insecure-requests` to every answer beside the app's, and
+ * the check once read only the last one and said the app's was missing.
+ */
+function DeployHeaderLine(array &$h, string $line)
+{
+    if (strpos($line, ':') === false || preg_match('#^HTTP/#', $line))
+        return;
+    list($k, $v) = explode(':', $line, 2);
+    $k = strtolower(trim($k));
+    $h[$k] = isset($h[$k]) ? $h[$k] . ', ' . trim($v) : trim($v);
+}
+
 function DeployGet(string $url): array
 {
     $h = [];
@@ -222,11 +236,8 @@ function DeployGet(string $url): array
         {
             if (preg_match('#^HTTP/\S+\s+(\d{3})#', $line, $m))
                 $status = (int)$m[1];
-            elseif (strpos($line, ':') !== false)
-            {
-                list($k, $v) = explode(':', $line, 2);
-                $h[strtolower(trim($k))] = trim($v);
-            }
+            else
+                DeployHeaderLine($h, $line);
         }
         return [$status, $h, (string)$body];
     }
@@ -234,11 +245,7 @@ function DeployGet(string $url): array
     curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false, CURLOPT_TIMEOUT => 20,
         CURLOPT_CONNECTTIMEOUT => 10, CURLOPT_USERAGENT => 'xe-vault deploy check',
         CURLOPT_HEADERFUNCTION => function ($c, $line) use (&$h) {
-            if (strpos($line, ':') !== false)
-            {
-                list($k, $v) = explode(':', $line, 2);
-                $h[strtolower(trim($k))] = trim($v);
-            }
+            DeployHeaderLine($h, $line);
             return strlen($line);
         }]);
     $body = curl_exec($ch);
@@ -263,9 +270,13 @@ function DeployHttpChecks(string $url, callable $get): array
         return [['fail', "The page doesn't load at $url/ (HTTP $s" . DeploySaid($b) . ')'
             . ($s === 200 ? ' (no HTML came back: is the web root pointed at the app?)' : '') . '.']];
     $r[] = ['ok', 'The page loads.'];
+    // Several policies may come (each one holds): the app's, and the host's own (Hostinger: upgrade-insecure-requests).
     $csp = isset($h['content-security-policy']) ? $h['content-security-policy'] : '';
-    $r[] = strpos($csp, "default-src 'none'") !== false ? ['ok', "The security headers are on (CSP default-src 'none')."]
-        : ['warn', "No Content-Security-Policy header: is the page served by the app's web/public/index.php?"];
+    $others = array_values(array_filter(array_map('trim', explode(',', $csp)), function ($p) { return $p !== '' && strpos($p, "default-src 'none'") === false; }));
+    $r[] = strpos($csp, "default-src 'none'") !== false
+        ? ['ok', "The security headers are on (CSP default-src 'none'" . ($others ? '; the host adds its own policy: ' . implode(' | ', $others) : '') . ').']
+        : ['warn', "No Content-Security-Policy header from the app: is the page served by its web/public/index.php? (headers that came: "
+            . implode(', ', array_keys($h)) . ')'];
     if (strpos($url, 'https://') === 0)
     {
         $r[] = isset($h['strict-transport-security']) ? ['ok', 'HTTPS, with HSTS.']
