@@ -14,6 +14,13 @@
  *   php web/bin/xevault accounts                            every account, with what it holds
  *   php web/bin/xevault remove <name> --yes                 an account and everything in it, gone
  *   php web/bin/xevault drive-only <name> on|off            whether the account opens with one of its drives alone (off: the way back in when the drives are gone)
+ *   php web/bin/xevault second <name> off                   the account's second sign-in step (a code mailed to the person) off: the way back in when the mailbox is gone
+ *   php web/bin/xevault mail                                how this server sends mail (the codes of the second sign-in step), and
+ *   php web/bin/xevault mail smtp --host=<h> --port=465 --user=<mailbox> --from=<address> [--name=<sender>]   a mailbox's SMTP (the password asked)
+ *   php web/bin/xevault mail php --from=<address> [--name=<sender>]                                          PHP's mail(): the host's own sendmail
+ *   php web/bin/xevault mail folder --dir=<folder>                                                           written to files, sent nowhere (your own computer)
+ *   php web/bin/xevault mail off
+ *   php web/bin/xevault mail-test <address>                 a test mail there, the way the codes go
  *   php web/bin/xevault docroot <folder>                    a stub index.php and .htaccess in a web root that point here
  *
  * Signed in, the admin has the same things on the page: 🛠 Server in the sidebar.
@@ -23,6 +30,8 @@ use XeAgent\Vault;
 use XeVault\Web\Accounts;
 use XeVault\Web\Admin;
 use XeVault\Web\Config;
+use XeVault\Web\Mail;
+use XeVault\Web\Second;
 
 require dirname(__DIR__) . '/autoload.php';
 
@@ -167,7 +176,7 @@ try
                 echo "No accounts yet.\n";
             foreach ($all as $a)
                 printf("%-24s made %s  last sign-in %-20s  %6.1f MB in %d item(s)%s%s%s\n", $a['name'], substr($a['created'], 0, 10), $a['seen'] !== '' ? $a['seen'] : 'never', $a['bytes'] / 1048576, $a['items'],
-                    $a['drives'] ? "  {$a['drives']} drive(s)" : '', $a['driveOnly'] ? '  drive-only' : '', $a['admin'] ? '  (the admin)' : '');
+                    $a['drives'] ? "  {$a['drives']} drive(s)" : '', ($a['driveOnly'] ? '  drive-only' : '') . ($a['second'] ? '  second step' : ''), $a['admin'] ? '  (the admin)' : '');
             if ($all && !array_filter(array_column($all, 'admin')))
                 echo Config::Get()['first_admin'] ? "(No admin yet: the first account made on the page becomes it.)\n" : "(No admin: php web/bin/xevault admin <name>.)\n";
             break;
@@ -190,6 +199,81 @@ try
             Accounts::SetDriveOnly($a, $onOff === 'on');
             echo $onOff === 'on' ? "$name opens only with one of its drives now.\n" : "$name signs in with its name and password again.\n";
             break;
+        case 'second':
+            $name = $args[1] ?? '';
+            if ($name === '' || ($args[2] ?? '') !== 'off')
+                throw new InvalidArgumentException('second <name> off: the account\'s second sign-in step (a code mailed to the person after the password) turned off: the way back in for someone whose mailbox is gone. It\'s turned on from Settings on the page.');
+            $a = Accounts::ByName($name) ?? throw new InvalidArgumentException("There's no account called $name.");
+            if (empty($a['second']))
+                echo "$name has no second step on.\n";
+            else
+            {
+                Second::Off($a);
+                echo "$name signs in with the name and password alone again.\n";
+            }
+            break;
+        case 'mail':
+            $c = Config::Get();
+            $what = $args[1] ?? '';
+            if ($what === '')
+            {
+                $m = $c['mail'] ?? null;
+                if ($m === null)
+                    echo "This server sends no mail yet, so nobody can turn on the second sign-in step. php web/bin/xevault mail smtp|php|folder … sets it up.\n";
+                else
+                    echo 'Mail goes by ' . match ($m['transport']) {
+                        'smtp' => "SMTP: {$m['host']}:{$m['port']}, the mailbox {$m['user']}, from {$m['from']}",
+                        'php' => "PHP's mail(), from {$m['from']}",
+                        'folder' => "files in {$m['dir']} (sent nowhere)",
+                    } . ".\n";
+                break;
+            }
+            if ($what === 'off')
+            {
+                unset($c['mail']);
+                Config::Write($c);
+                echo "Mail is off. The second sign-in step can't be turned on now, and an account that has it on gets no code: php web/bin/xevault second <name> off lets its owner in.\n";
+                break;
+            }
+            if (!in_array($what, Mail::TRANSPORTS, true))
+                throw new InvalidArgumentException('mail [smtp --host=<host> --port=465 --user=<mailbox> --from=<address> [--name=<sender name>] | php --from=<address> [--name=<sender name>] | folder --dir=<folder> | off]: how this server sends the second sign-in step\'s codes. smtp asks the mailbox\'s password at the terminal (with no terminal, it\'s read from stdin).');
+            foreach (['smtp' => ['host', 'user', 'from'], 'php' => ['from'], 'folder' => ['dir']][$what] as $k)
+                if (!isset($opts[$k]) || $opts[$k] === true || $opts[$k] === '')
+                    throw new InvalidArgumentException("mail $what needs --$k=….");
+            $m = ['transport' => $what];
+            if ($what === 'smtp')
+            {
+                $tty = stream_isatty(STDIN);
+                $pass = $tty ? ask_password("  The mailbox's password (typed here once; kept in $configFile, which only you can read): ") : rtrim((string)fgets(STDIN), "\r\n");
+                if ($pass === '')
+                    throw new RuntimeException("The mailbox's password: typed at the terminal, or with no terminal read from stdin (printf '%s\\n' \"\$PASSWORD\" | php web/bin/xevault mail smtp …).");
+                $m += ['host' => (string)$opts['host'], 'port' => (int)($opts['port'] ?? 465), 'user' => (string)$opts['user'], 'pass' => $pass];
+            }
+            if ($what === 'folder')
+            {
+                $dir = rtrim((string)$opts['dir'], '/');
+                if (!is_dir($dir) && !@mkdir($dir, 0700, true))
+                    throw new RuntimeException("The folder $dir can't be made.");
+                $m['dir'] = realpath($dir);
+            }
+            else
+                $m += ['from' => (string)$opts['from'], 'name' => trim((string)($opts['name'] ?? '')) ?: 'xe-vault'];
+            $m = Mail::Check($m);
+            Config::Write(['mail' => $m] + $c);
+            echo match ($what) {
+                'smtp' => "Mail goes by SMTP now: {$m['host']}:{$m['port']} as {$m['user']}, from {$m['from']}.",
+                'php' => "Mail goes by PHP's mail() now, from {$m['from']}.",
+                'folder' => "Mail is written to {$m['dir']} now, and sent nowhere.",
+            } . " Try it: php web/bin/xevault mail-test you@example.com. People turn the second sign-in step on from Settings on the page.\n";
+            break;
+        case 'mail-test':
+            $to = Mail::CheckAddress($args[1] ?? '', 'mail-test <address>: that');
+            $m = Config::Get()['mail'] ?? null;
+            if ($m === null)
+                throw new RuntimeException(Mail::NONE);
+            Mail::Send($to, 'xe-vault: a test mail', "This is a test mail from xe-vault on " . (gethostname() ?: 'this server') . ".\n\nIf you're reading it, the server's mail is set up, and the second sign-in step (a code mailed after the password) can be turned on from Settings on the page.\n");
+            echo "Sent to $to" . ($m['transport'] === 'folder' ? " (a file in {$m['dir']})" : ': check the inbox, and the spam folder') . ".\n";
+            break;
         case 'docroot':
             $dir = rtrim((string)($args[1] ?? ''), '/');
             if ($dir === '' || !is_dir($dir))
@@ -200,7 +284,7 @@ try
             echo "Written: $dir/index.php (requires $target) and $dir/.htaccess\n";
             break;
         default:
-            echo "xe-vault web admin:\n  setup [--data=<folder>] [--http] [--signup=open|invite|off] [--admin=<name> | --first-admin]\n  admin [<name>]\n  signup open|invite|off\n  invite [--days=7]\n  accounts\n  remove <name> --yes\n  drive-only <name> on|off\n  docroot <folder>\n";
+            echo "xe-vault web admin:\n  setup [--data=<folder>] [--http] [--signup=open|invite|off] [--admin=<name> | --first-admin]\n  admin [<name>]\n  signup open|invite|off\n  invite [--days=7]\n  accounts\n  remove <name> --yes\n  drive-only <name> on|off\n  second <name> off\n  mail [smtp --host=<host> --port=465 --user=<mailbox> --from=<address> | php --from=<address> | folder --dir=<folder> | off]\n  mail-test <address>\n  docroot <folder>\n";
             if ($cmd !== 'help')
                 exit(1);
     }

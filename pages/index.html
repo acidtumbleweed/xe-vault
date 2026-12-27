@@ -28,7 +28,7 @@
             <label class="field">The server <input name="url" placeholder="https://vault.example.com" inputmode="url" spellcheck="false" autocapitalize="none" data-sync-url></label>
             <div class="first-use" data-sync-web-first hidden>
                 <p class="small" data-sync-web-first-note></p>
-                <fieldset class="server-rule">
+                <fieldset class="server-rule" data-sync-web-choices>
                     <legend>What to do</legend>
                     <label data-sync-web-make-choice><input type="radio" name="first" value="make" checked> Make an account for this drive there</label>
                     <label><input type="radio" name="first" value="link"> Link it to an account I have there</label>
@@ -41,9 +41,15 @@
                     <p class="small muted">Not this drive's password: if someone learns one, the other still stands. The drive signs in there on its own; the online password is for signing in without it, from any browser. The account's vault is this drive's, with the same key.</p>
                 </div>
                 <div class="first-fields" data-sync-web-link hidden>
-                    <label class="field">The account's name <input name="name" maxlength="40" autocapitalize="none" spellcheck="false"></label>
-                    <label class="field">Its password <input type="password" name="webpw" spellcheck="false"></label>
-                    <p class="small muted">Once: the account's key is sealed for this drive and kept by the server, which can't open it. After that the drive signs in on its own.</p>
+                    <div class="first-fields" data-sync-web-link-fields>
+                        <label class="field">The account's name <input name="name" maxlength="40" autocapitalize="none" spellcheck="false"></label>
+                        <label class="field">Its password <input type="password" name="webpw" spellcheck="false"></label>
+                        <p class="small muted">Once: the account's key is sealed for this drive and kept by the server, which can't open it. After that the drive signs in on its own.</p>
+                    </div>
+                    <div class="first-fields" data-sync-web-second hidden>
+                        <p class="small" data-sync-web-second-note></p>
+                        <label class="field">The code from the mail <input name="code2" inputmode="numeric" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="6"></label>
+                    </div>
                 </div>
             </div>
             <p class="small summary" data-sync-web-summary hidden></p>

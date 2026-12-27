@@ -166,6 +166,20 @@
                 <h3>Signed in elsewhere</h3>
                 <div class="buttons"><span class="grow small muted">Every other browser or app signed in to this account is signed out; this one stays.</span><button type="button" data-end-others>Sign out everywhere else</button></div>
             </form>
+            <form class="account" data-web-only hidden data-second-form autocomplete="off" novalidate>
+                <h3>A second step when signing in</h3>
+                <p class="small muted" data-second-status></p>
+                <div class="first-fields" data-second-ask hidden>
+                    <label class="field">Your email address <input type="email" name="to" autocomplete="email" inputmode="email" spellcheck="false" autocapitalize="none" maxlength="254"></label>
+                </div>
+                <div class="first-fields" data-second-confirm hidden>
+                    <label class="field">The code from the mail <input name="code" inputmode="numeric" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="6"></label>
+                </div>
+                <div class="first-fields" data-second-stop hidden>
+                    <label class="field">The account's password, to turn it off <input type="password" name="password" autocomplete="current-password"></label>
+                </div>
+                <div class="buttons"><span class="grow small bad-text" data-second-error></span><button type="button" class="link" data-second-cancel hidden>Cancel</button><button type="submit" data-second-go>Send a code</button></div>
+            </form>
             <form class="account" data-web-only hidden data-delete-form autocomplete="off">
                 <h3>Delete this account</h3>
                 <p class="small muted">The account, its vault and its drives' links on this server go for good; your drives keep their own copies. The account's password once more, to be sure it's you.</p>

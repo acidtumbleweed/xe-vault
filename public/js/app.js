@@ -75,8 +75,8 @@ function numberSetting(name, fallback) {
 export const state = { drives: [], drive: null, place: null, unlocked: false, data: null, saved: '', cat: 'all', q: '', shown: new Set() };
 hooks.gone = (message) => lock(message);
 store.onreload = (r) => apply(r);
-/** What the entry module uses: open the window, lock it, hand it the drives, show a document it took (a sync), close the dialogs; onlock is its hook. */
-export const ui = { opened, lock, setDrives, drawCopyDrives, driveRow, busy, apply, closeDialogs, onlock: null };
+/** What the entry module uses: open the window, lock it, hand it the drives, show a document it took (a sync), close the dialogs; onlock and onclose (every dialog closed: Escape, the backdrop, a Close button) are its hooks. */
+export const ui = { opened, lock, setDrives, drawCopyDrives, driveRow, busy, apply, closeDialogs, onlock: null, onclose: null };
 const where = () => state.place?.where ?? 'the drive';
 /** False for a drive the browser was handed (place.readonly: it can read the files, not write them): the window shows, and changes nothing. */
 const canWrite = () => !state.place?.readonly;
@@ -814,6 +814,7 @@ function closeDialogs() {
   fileForm.reset();
   copyForm.reset();
   qs('[data-strength]').hidden = true;
+  ui.onclose?.();
 }
 qsa('[data-close]').forEach((b) => b.addEventListener('click', closeDialogs));
 qsa('.modal').forEach((m) => m.addEventListener('mousedown', (e) => { if (e.target === m) closeDialogs(); }));

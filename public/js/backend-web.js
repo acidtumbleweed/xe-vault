@@ -14,14 +14,16 @@ export function webBackend(base = '') {
   return {
     kind: 'web',
     base,
-    /** Who's signed in, if anyone ({name, admin}, null for nobody), the server's rule for new accounts ({signup}: open | invite | off), and whether the first account made becomes the admin ({firstAdmin}). */
+    /** Who's signed in, if anyone ({name, admin}, null for nobody), the server's rule for new accounts ({signup}: open | invite | off), whether the first account made becomes the admin ({firstAdmin}), whether the server can send mail ({mail}) and the signed-in account's second step ({second}: {kind, hint} or null). */
     me: () => c.get('/api/me'),
     /** Whether an invite code is good: {ok} (an error with the server's words when it isn't). */
     invite: (code) => c.post('/api/invite', { code }),
     /** What to stretch the password with before signing in: {salt, ops, mem} (a made-up salt for a name that isn't an account). */
     kdf: (name) => c.post('/api/kdf', { name }),
-    /** Signs in with the secret made from the stretched password (format.js loginSecret): {name, admin}. */
+    /** Signs in with the secret made from the stretched password (format.js loginSecret): {name, admin}; or, for an account with a second step, {second: 'email', pending, hint, sent} and nobody signed in yet. */
     login: async (name, secret) => signedIn(await c.post('/api/login', { name, secret })),
+    /** The second step: the code mailed to the person, for the pending sign-in: {name, admin}. 422 {error, gone: true} once that sign-in is over. */
+    loginSecond: async (pending, code) => signedIn(await c.post('/api/login/second', { pending, code })),
     /** A new account: its name, the invite code (null when the server asks for none), its vault's head, its sign-in secret: {name, admin}. */
     join: async (name, code, head, secret) => signedIn(await c.post('/api/join', { name, ...(code === null ? {} : { code }), head, secret })),
     logout: () => c.fetch('/api/logout', { method: 'POST', headers: c.headers(), keepalive: true }).catch(() => {}).finally(() => { c.token = null; }),
@@ -54,6 +56,12 @@ export function webBackend(base = '') {
     deleteAccount: (secret) => c.post('/api/account/delete', { secret }),
     /** Every other session of this account ends: {ended}. */
     endOtherSessions: () => c.post('/api/sessions/end-others'),
+    /** This account's second sign-in step, a code mailed after the password: an address and a code to it ({pending, hint}), the code back ({second}: on), off with the password's sign-in secret ({second: null}). */
+    second: {
+      ask: (to) => c.post('/api/account/second/ask', { to }),
+      confirm: (pending, code) => c.post('/api/account/second/confirm', { pending, code }),
+      off: (secret) => c.post('/api/account/second/off', { secret }),
+    },
     /** The admin's (admin.js): the server's facts for the Server panel, the sign-up rule, an invite, an account removed. */
     admin: {
       state: () => c.post('/api/admin'),

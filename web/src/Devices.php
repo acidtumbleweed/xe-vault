@@ -16,7 +16,7 @@ use XeAgent\Clock;
  *
  * What a drive signs (device.js challengeText): "xe-vault device v2\n<action>\n<host>\n<challenge>", the action being
  * login, join or link, so a signature answers one question on one server once. (v1, "xe-vault device login v1\n<host>\n
- * <challenge>", named no action; it's still accepted for the 0.4.0 desktop app, and goes once that's behind us.)
+ * <challenge>", named no action; it's still accepted for the 0.3.2 desktop app, and goes once that's behind us.)
  */
 final class Devices
 {
@@ -75,7 +75,7 @@ final class Devices
             throw new \InvalidArgumentException('That drive\'s sign-in took too long or came out of turn: try again.');
         if (!preg_match(self::SIG, $sig))
             throw new \InvalidArgumentException('That isn\'t the drive\'s signature.');
-        // v2 names the action; v1 is the 0.4.0 desktop app's (see the top).
+        // v2 names the action; v1 is the 0.3.2 desktop app's (see the top).
         foreach (["xe-vault device v2\n$action\n$host\n{$c['challenge']}", "xe-vault device login v1\n$host\n{$c['challenge']}"] as $text)
             if (sodium_crypto_sign_verify_detached(hex2bin($sig), $text, hex2bin($pub)))
                 return;

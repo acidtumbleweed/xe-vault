@@ -51,6 +51,28 @@ no npm (Node is needed only to run the JS tests).
   drive can't be removed while it's on; `/api/login` with the right secret then answers 403 `Accounts::DRIVE_ONLY`,
   a wrong one what it always says; `xevault drive-only <name> off` is the way back), `/api/account/delete` (the
   sign-in secret once more, counted like a sign-in; not the admin's), `/api/sessions/end-others` → {ended}.
+  **The second step** (`Second.php`, optional per account, Settings `[data-second-form]`): a code mailed after the
+  password. `account.json` gets `second: {kind: 'email', to: <sealed>, since}` (the address in a secretbox under
+  `generichash('xe-vault mail v1', pepper)`: a copied data folder shows no addresses); a pending sign-in or
+  enrolment is `<data>/pending/<hash of id + kind>.json` `{account, kind: login|enrol, id, salt, hash, created,
+  tries, to?}` (the code a keyed hash; six digits, `TTL` 600 s, `TRIES` 5, one of each kind per account, so a
+  sign-in while one stands reuses it and mails nothing, `sent: false`); the mails per account count as misses on
+  `mail:<id>` (`MAILS` free). `/api/login` with the right secret then answers `{second: 'email', pending, hint,
+  sent}` and starts no session; `/api/login/second {pending, code}` does (a token in token mode: the desktop's link
+  goes through it); a pending step over (five misses, ten minutes) is `Gone`, a 422 `{error, gone: true}`, and the
+  page starts the sign-in again. `/api/account/second/ask {to}` → `{pending, hint}`, `/confirm {pending, code}`,
+  `/off {secret}` (the password once more, `$passwordAgain` in index.php, shared with delete); page-only. Only name +
+  password sign-ins take it: a drive is the possession already. `xevault second <name> off` is the way back.
+  `signin.js`: `signIn` answers `{second: {kind, pending, hint, sent, kdf, pw}}` instead (the stretched password
+  waits for the code), `secondStep(b, second, code)` finishes it (the head check too), `forgetSecond` zeroes the
+  waiting password (Back, the dialog closed: `ui.onclose`, lock), `gone(e)`. The sign-in card swaps
+  `[data-first-step]` for `[data-second-step]` (`code2`, Back); ☁ Account's link `[data-cloud-second]` and the
+  desktop's `[data-sync-web-second]` the same. **Mail** (`Mail.php`): the config's `mail` (none = the step can't be
+  turned on; `/api/me` says `mail`), transports `smtp` (its own client over `stream_socket_client`: TLS from the start
+  on 465, STARTTLS elsewhere, a plain connection only to this machine; AUTH LOGIN; dot-stuffing), `php` (`mail()`
+  with `-f`), `folder` (`.eml` files: tests and the e2e read the code from the newest); `xevault mail [smtp|php|folder|off]`
+  (smtp's password typed at the terminal, or stdin without one) and `mail-test <address>`; `tests/smtp-fake.php` is
+  the fake SMTP server the tests dial.
   `X-Powered-By` is removed. The item body of `/api/items/put` (up to 28 MB) is read only after the session check. The page's files are served with `Cache-Control: private, no-cache` + an ETag (a 304 when
   unchanged), never a max-age: the HTML is never cached, so a cached script from before a pull ran against a new page
   once and died on the first element it missed. The front controller, the CLI and tests/web.php load `web/autoload.php`: Composer's
@@ -139,7 +161,7 @@ no npm (Node is needed only to run the JS tests).
   two minutes, consumed on the first try; waiting challenges are capped per address, `Devices::$maxWaitingEach`, and
   in all, `$maxWaiting`, statics so tests can lower them), and PHP verifies with `sodium_crypto_sign_verify_detached`
   (`Devices::Verify($pub, $sig, $host, $action)`; the v1 text "xe-vault device login v1\n<host>\n<challenge>" is still
-  accepted for the 0.4.0 desktop app and goes once that's behind us; tests/js/device.test.mjs has PHP verify a JS
+  accepted for the 0.3.2 desktop app and goes once that's behind us; tests/js/device.test.mjs has PHP verify a JS
   signature). The server keeps per drive `{pub, account, box, nonce,
   name, added, seen}`: the account's vault key sealed by `sealKey(accountKey, driveKey)` (a secretbox under
   `generichash('xe-vault device box v1', driveKey)`), opened on the page by `openKey`. Routes: `/api/device/challenge`,
@@ -216,7 +238,7 @@ no npm (Node is needed only to run the JS tests).
   `Clock::$now` at 2026-12-20, but a test that talks to a php -S server runs on the real clock (the server does:
   an invite made on the frozen day ran out there a week later and the routes test failed by the calendar))
   then `node --test tests/js/*.test.mjs` (format, signin (a fake server: the kdf floor, the head check, the online
-  password), document and its merge, device, sync (in-memory backends with
+  password, the second step), document and its merge, device, sync (in-memory backends with
   409s, both ways with different keys and one way from picked Files: it caught a reseal that zeroed a file's bytes
   before sealing), and compat: PHP's Vault and the JS open each other's
   vaults and items, Argon2id at its cheapest; compat and device's PHP half skip with a note when php is missing). Browser checks: README
@@ -230,7 +252,9 @@ no npm (Node is needed only to run the JS tests).
   `webkitdirectory` input (a folder path), the read-only window, ☁ Account opening the account, both sides edited,
   the merge, "Sync from the drive", an account made for a second drive from the phone (with an online password; the
   drive's own refused), drive-only on and off, "Sign out everywhere else", the account deleted, removed, linked
-  again, and a
+  again, the second step (the web with `xevault mail folder`: on from Settings with the code read from the outbox,
+  the sign-in card's code step with Back, a wrong code, the code that stands, five misses, the desktop's link and
+  ☁ Account's link with the code step, a drive sign-in with no code, off with the password), and
   the scan through handles (OPFS folders stand in for the picker's: the root as "the folder drives appear in" with
   two sticks under it, and a stick itself, both remembered with `rememberDrive` from the page; the rows, a tap, the
   sync dialog's copy of the scan, forgetting).
@@ -245,5 +269,6 @@ no npm (Node is needed only to run the JS tests).
   handle where the File System Access API exists would let the web page be a full client of the drive, and sync
   it both ways without the desktop app), key rotation (a new vault key, every item and every drive's box resealed:
   the real revocation of a lost drive; today a lost drive is removed in Settings and the password changed), and
-  dropping the v1 signature text once no 0.4.0 desktop app syncs. Keep the core
+  dropping the v1 signature text once no 0.3.2 desktop app syncs, and more second steps (TOTP: `Second.php` keeps
+  `kind` for it; "remember this browser"; backup codes; an admin-wide requirement). Keep the core
   (format, document, store, sync) free of anything that is a drive's or a server's.

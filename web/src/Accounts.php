@@ -326,7 +326,7 @@ final class Accounts
                 continue;
             [$bytes, $items] = self::Usage($a['id']);
             $out[] = ['name' => $a['name'], 'created' => $a['created'], 'seen' => $a['seen'] ?? '', 'bytes' => $bytes, 'items' => $items, 'admin' => $a['id'] === $admin,
-                'drives' => count(Devices::OfAccount($a['id'])), 'driveOnly' => !empty($a['driveOnly'])];
+                'drives' => count(Devices::OfAccount($a['id'])), 'driveOnly' => !empty($a['driveOnly']), 'second' => !empty($a['second'])];
         }
         usort($out, fn($x, $y) => strcmp($x['name'], $y['name']));
         return $out;
@@ -344,6 +344,12 @@ final class Accounts
      * factor: whoever learns the password still needs a drive). On only while a drive is linked; off is the way back
      * in for someone whose drives are all gone (Settings while signed in with a drive, or php web/bin/xevault drive-only <name> off).
      */
+    /** The account's record written (account.json), whole or not at all. */
+    public static function Put(array $a): void
+    {
+        self::Write(self::Root($a['id']) . '/account.json', json_encode($a, JSON_PRETTY_PRINT) . "\n");
+    }
+
     public static function SetDriveOnly(array $a, bool $on): array
     {
         if ($on && !Devices::OfAccount($a['id']))

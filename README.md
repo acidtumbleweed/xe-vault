@@ -84,8 +84,9 @@ phone), or an account is made for the drive (as the server's sign-up rule allows
 account you have; what's on the drive is synced into it, and the window switches to the account, which can be
 written. Accounts are also made on the sign-in page, with an invite code from the server's admin unless the server
 is set open. **Sync from the drive**, signed in, brings what's newer on a drive into the account (the other
-direction is the desktop app's **Sync with the web**). Settings shows the drives that open the account and lets you
-name an account made for a drive.
+direction is the desktop app's **Sync with the web**). Settings shows the drives that open the account, lets you
+name an account made for a drive, and can add a second step to signing in with the password: a code mailed to you
+(your drives open the account without it).
 On a phone the sidebar is a top bar (the search, the categories as chips, the rest under ☰), so the list gets the
 screen. [web/README.md](web/README.md) has what the server knows and doesn't, and how it goes on Hostinger or any PHP
 host: `php web/bin/deploy` from your computer (`--setup`, `--install`, an update, `--check`, `--rollback`, all over

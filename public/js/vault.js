@@ -11,7 +11,7 @@ import { webBackend } from './backend-web.js';
 import * as fmt from './format.js';
 import * as dev from './device.js';
 import { sync, said, backendSide } from './sync.js';
-import { signIn, onlineVault } from './signin.js';
+import { signIn, secondStep, forgetSecond, onlineVault } from './signin.js';
 import { ui, state, qs, qsa, h, toast } from './app.js';
 const { MIN_PASSWORD } = fmt;
 
@@ -108,11 +108,15 @@ function drawSyncWeb() {
   qs('[data-sync-url]').disabled = !!first || !!web;
   const make = first && qs('input[name=first]:checked', syncForm)?.value !== 'link' && first.signup !== 'off';
   qs('[data-sync-web-make-choice]').hidden = !!first && first.signup === 'off';
+  qs('[data-sync-web-choices]').hidden = !!second;
   if (first && first.signup === 'off') qs('input[name=first][value=link]', syncForm).checked = true;
   qs('[data-sync-web-make]').hidden = !first || !make;
   qs('[data-sync-web-link]').hidden = !first || make;
+  qs('[data-sync-web-link-fields]').hidden = !!second;
+  qs('[data-sync-web-second]').hidden = !second;
+  if (second) qs('[data-sync-web-second-note]').textContent = `${second.sent ? 'A code was mailed to' : 'The code mailed a few minutes ago still stands, at'} ${second.hint}: type it here.`;
   qs('[data-sync-web-code-field]').hidden = first?.signup !== 'invite';
-  qs('[data-sync-web-go]').textContent = !first ? (web ? 'Sync again' : 'Sync') : make ? 'Make the account and sync' : 'Link the drive and sync';
+  qs('[data-sync-web-go]').textContent = !first ? (web ? 'Sync again' : 'Sync') : second ? 'Continue' : make ? 'Make the account and sync' : 'Link the drive and sync';
   if (first) {
     qs('[data-sync-web-first-note]').textContent = `This drive opens no account on ${first.host} yet.`
       + (first.signup === 'off' ? ' The server isn\'t taking new accounts, so link the drive to one you have there.' : first.signup === 'invite' ? ' An account can be made for it with an invite code from that server\'s admin, or it can be linked to one you have there.' : ' An account can be made for it, or it can be linked to one you have there.');
@@ -129,7 +133,13 @@ qs('[data-sync-web]').addEventListener('click', () => {
   (web ? qs('[data-sync-web-go]') : qs('[data-sync-url]')).focus();
 });
 syncForm.addEventListener('change', (e) => { if (e.target.name === 'first') drawSyncWeb(); });
+// The dialog closed (Escape, the backdrop, Close): a link step waiting for its code is given up, its stretched password zeroed.
+ui.onclose = forgetFirst;
+/** The link step's sign-in waiting for its second step (a code mailed; signin.js), or null. */
+let second = null;
 function forgetFirst() {
+  forgetSecond(second);
+  second = null;
   if (!first) return;
   first.device.forget();
   first = null;
@@ -155,14 +165,15 @@ syncForm.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   syncErr.textContent = '';
   qs('[data-sync-web-summary]').hidden = true;
-  const mode = first ? (qs('input[name=first]:checked', syncForm)?.value === 'link' || first.signup === 'off' ? 'link' : 'make') : web ? 'again' : 'login';
+  const mode = second ? 'second' : first ? (qs('input[name=first]:checked', syncForm)?.value === 'link' || first.signup === 'off' ? 'link' : 'make') : web ? 'again' : 'login';
+  if (mode === 'second' && !/^\d{6}$/.test(syncForm.code2.value.trim())) { syncErr.textContent = 'Type the six digits from the mail.'; syncForm.code2.focus(); return; }
   if (mode === 'make' && first.signup === 'invite' && syncForm.code.value.trim() === '') { syncErr.textContent = 'Type the invite code you were given.'; syncForm.code.focus(); return; }
   if (mode === 'make' && syncForm.onlinepw.value === '') { syncErr.textContent = 'Choose a password for the account online.'; syncForm.onlinepw.focus(); return; }
   if (mode === 'make' && [...syncForm.onlinepw.value].length < MIN_PASSWORD) { syncErr.textContent = `Use at least ${MIN_PASSWORD} characters (a few words is good).`; syncForm.onlinepw.focus(); return; }
   if (mode === 'make' && syncForm.onlinepw.value !== syncForm.onlinepw2.value) { syncErr.textContent = 'The two passwords aren\'t the same.'; syncForm.onlinepw2.focus(); return; }
   if (mode === 'link' && syncForm.name.value.trim() === '') { syncErr.textContent = 'Type the account\'s name.'; syncForm.name.focus(); return; }
   if (mode === 'link' && syncForm.webpw.value === '') { syncErr.textContent = 'Type the account\'s password.'; syncForm.webpw.focus(); return; }
-  ui.busy(syncForm, true, mode === 'login' || mode === 'again' ? 'Signing in with the drive…' : mode === 'make' ? 'Making the account… a strong password takes a moment.' : 'Signing in… a strong password takes a moment.');
+  ui.busy(syncForm, true, mode === 'login' || mode === 'again' ? 'Signing in with the drive…' : mode === 'make' ? 'Making the account… a strong password takes a moment.' : mode === 'second' ? 'Checking the code…' : 'Signing in… a strong password takes a moment.');
   let pw = null;
   try {
     await fmt.ready;
@@ -201,12 +212,31 @@ syncForm.addEventListener('submit', async (ev) => {
       first = null;
       web = { url, host, backend: b, key: new Uint8Array(store.key), who };
       toast(`An account called ${who.name} is made for this drive on ${host}.`);
-    } else if (mode === 'link') {
+    } else if (mode === 'link' || mode === 'second') {
       const { url, host, backend: b, device } = first;
-      await tick();
       let who;
       let head;
-      ({ who, head, pw } = await signIn(b, syncForm.name.value.trim(), syncForm.webpw.value));
+      if (mode === 'second') {
+        const s = second;
+        try { ({ who, head, pw } = await secondStep(b, s, syncForm.code2.value.trim())); } catch (e) {
+          if (s.over) { second = null; syncForm.code2.value = ''; }
+          throw e;
+        }
+        second = null;
+      } else {
+        await tick();
+        const got = await signIn(b, syncForm.name.value.trim(), syncForm.webpw.value);
+        if (got.second) {
+          // The account has a second step: the server mailed a code, and the dialog asks for it.
+          second = got.second;
+          syncForm.webpw.value = '';
+          ui.busy(syncForm, false);
+          drawSyncWeb();
+          syncForm.code2.focus();
+          return;
+        }
+        ({ who, head, pw } = got);
+      }
       const key = fmt.openVaultWith(head, pw);
       const sealed = dev.sealKey(key, store.key);
       await b.devices.add({ pub: device.pub, sig: await signed(b, device, host, 'link'), box: sealed.box, nonce: sealed.nonce, device: state.place.name });

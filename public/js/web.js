@@ -18,7 +18,7 @@ import { filesBackend, ours, canHandle, vaultsUnder, filesOfVault, lookAt, remem
 import * as fmt from './format.js';
 import * as dev from './device.js';
 import { sync, said, backendSide } from './sync.js';
-import { signIn, onlineVault } from './signin.js';
+import { signIn, secondStep, forgetSecond, gone, onlineVault } from './signin.js';
 import { ui, state, qs, qsa, h, toast, when, plural } from './app.js';
 import { wireServer } from './admin.js';
 
@@ -31,6 +31,8 @@ const memzero = (b) => { if (b) fmt.sodium.memzero(b); };
 const host = () => location.host.toLowerCase();
 /** The form makes an account (else it signs in). */
 let creating = false;
+/** A sign-in waiting for its second step (signin.js: the code mailed after the password; holds the stretched password), or null. */
+let second = null;
 /** The server's rule for new accounts: open | invite | off, null until asked. */
 let signup = null;
 /** Whether the first account made becomes the server's admin (the config's first_admin, and none yet). */
@@ -41,7 +43,12 @@ let firstAdmin = false;
 function draw() {
   qsa('[data-new]').forEach((el) => { el.hidden = !creating; });
   qs('[data-code-field]').hidden = !(creating && signup !== 'open');
-  qs('[data-go]').textContent = creating ? 'Make my vault' : 'Sign in';
+  // The second step: the code's field in place of the name and password, until it's typed or given up (Back).
+  qs('[data-first-step]').hidden = !!second;
+  qs('[data-second-step]').hidden = !second;
+  qs('[data-second-back]').hidden = !second;
+  if (second) qs('[data-second-note]').textContent = second.sent ? `A code was mailed to ${second.hint}: type it here to finish signing in.` : `The code mailed to ${second.hint} a few minutes ago still stands: type it here to finish signing in.`;
+  qs('[data-go]').textContent = second ? 'Continue' : creating ? 'Make my vault' : 'Sign in';
   qs('[data-pw]').setAttribute('autocomplete', creating ? 'new-password' : 'current-password');
   const choose = 'choose a name and a password for your vault: it\'s stretched in this browser and opens the vault here; the server never sees it.';
   const first = firstAdmin ? ' This server has no admin yet: the first account made becomes it.' : '';
@@ -50,10 +57,10 @@ function draw() {
     : creating
       ? (signup === 'open' ? 'C' + choose.slice(1) : `Type the invite code you were given, then ${choose}`) + first
       : 'Your passwords and files, encrypted in this browser before they go anywhere.';
-  qs('[data-switch]').hidden = byDrive || signup === null || signup === 'off';
+  qs('[data-switch]').hidden = byDrive || !!second || signup === null || signup === 'off';
   qs('[data-toggle]').textContent = creating ? 'I have an account: sign in' : 'New here? Create an account';
   // The drive's way in stands first, as a button of its own; the account's form follows under "or".
-  qs('[data-drive-switch]').hidden = byDrive;
+  qs('[data-drive-switch]').hidden = byDrive || !!second;
   qs('[data-or]').textContent = creating ? 'or make an account on this server' : 'or sign in to an account';
   form.hidden = byDrive;
   driveForm.hidden = !byDrive;
@@ -62,6 +69,7 @@ function draw() {
 
 function focusFirst() {
   if (byDrive) { qs('[data-drive-pw]').focus(); return; }
+  if (second) { qs('[data-second-code]').focus(); return; }
   const code = qs('[data-code]');
   (creating && signup !== 'open' && code.value === '' ? code : qs('[data-name]')).focus();
 }
@@ -117,9 +125,51 @@ function open(who, r, created = false) {
   if (created && who.admin && wasFirst) toast('Your vault is ready, and you\'re this server\'s admin: 🛠 Server, in the sidebar, has its settings.');
 }
 
+/** The second step given up: back to the name and password (the stretched password waiting is zeroed). */
+function dropSecond() {
+  forgetSecond(second);
+  second = null;
+  form.code2.value = '';
+}
+qs('[data-second-back]').addEventListener('click', () => {
+  dropSecond();
+  draw();
+  focusFirst();
+});
+/** The second step: the code typed, the sign-in finished (or, the pending sign-in over, started again from the password). */
+async function finishSecond() {
+  const code = form.code2.value.trim();
+  if (!/^\d{6}$/.test(code)) { err.textContent = 'Type the six digits from the mail.'; qs('[data-second-code]').focus(); return; }
+  ui.busy(form, true, 'Checking the code…');
+  const s = second;
+  let pw = null;
+  try {
+    let who;
+    let head;
+    ({ who, head, pw } = await secondStep(backend, s, code));
+    second = null;
+    const r = await store.enter('web', fmt.openVaultWith(head, pw));
+    open(who, r);
+  } catch (e2) {
+    // The pending sign-in over (five misses, ten minutes): the name and password again; else the code again.
+    if (s.over) {
+      second = null;
+      form.code2.value = '';
+      draw();
+    }
+    ui.busy(form, false);
+    err.textContent = e2.message;
+    if (s.over) focusFirst();
+    else qs('[data-second-code]').select();
+  } finally {
+    memzero(pw);
+    ui.busy(form, false);
+  }
+}
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   err.textContent = '';
+  if (second) { await finishSecond(); return; }
   const password = form.password.value;
   const name = form.name.value.trim();
   const code = creating && signup !== 'open' ? form.code.value.trim() : '';
@@ -141,8 +191,18 @@ form.addEventListener('submit', async (e) => {
       who = await backend.join(name, code === '' ? null : code, v.head, fmt.loginSecret(pw));
       r = await store.enter('web', v.key);
     } else {
+      const got = await signIn(backend, name, password);
+      if (got.second) {
+        // The server mailed a code: the form asks for it; the stretched password waits in `second`.
+        second = got.second;
+        form.password.value = '';
+        ui.busy(form, false);
+        draw();
+        focusFirst();
+        return;
+      }
       let head;
-      ({ who, head, pw } = await signIn(backend, name, password));
+      ({ who, head, pw } = got);
       r = await store.enter('web', fmt.openVaultWith(head, pw));
     }
     const created = creating;
@@ -398,6 +458,8 @@ function forgetDrive() {
 
 const cloudForm = qs('[data-cloud-form]');
 const cloudErr = qs('[data-cloud-error]');
+/** The link step's sign-in waiting for its second step (a code mailed; signin.js), or null. */
+let cloudSecond = null;
 /** The drive's identity, asked of the server and found unknown: the first-use choices are up; {device} until done or closed. */
 let first = null;
 
@@ -405,11 +467,15 @@ function drawCloud() {
   qs('[data-cloud-first]').hidden = !first;
   const make = first && qs('input[name=first]:checked', cloudForm)?.value !== 'link' && signup !== 'off';
   qs('[data-cloud-make-choice]').hidden = signup === 'off';
+  qs('[data-cloud-choices]').hidden = !!cloudSecond;
   if (first && signup === 'off') qs('input[name=first][value=link]', cloudForm).checked = true;
   qs('[data-cloud-make]').hidden = !first || !make;
   qs('[data-cloud-link]').hidden = !first || make;
+  qs('[data-cloud-link-fields]').hidden = !!cloudSecond;
+  qs('[data-cloud-second]').hidden = !cloudSecond;
+  if (cloudSecond) qs('[data-cloud-second-note]').textContent = `${cloudSecond.sent ? 'A code was mailed to' : 'The code mailed a few minutes ago still stands, at'} ${cloudSecond.hint}: type it here.`;
   qs('[data-cloud-code-field]').hidden = signup !== 'invite';
-  qs('[data-cloud-go]').textContent = !first ? 'Open my account with this drive' : make ? 'Make the account and open it' : 'Link the drive and open it';
+  qs('[data-cloud-go]').textContent = !first ? 'Open my account with this drive' : cloudSecond ? 'Continue' : make ? 'Make the account and open it' : 'Link the drive and open it';
   if (first) {
     qs('[data-cloud-first-note]').textContent = 'This drive opens no account on this server yet.'
       + (signup === 'off' ? ' The server isn\'t taking new accounts, so link the drive to one you have.' : signup === 'invite' ? ' An account can be made for it with an invite code from the server\'s admin, or it can be linked to one you have.' : ' An account can be made for it, or it can be linked to one you have.');
@@ -428,10 +494,23 @@ qs('[data-cloud]').addEventListener('click', () => {
   qs('[data-cloud-go]').focus();
 });
 cloudForm.addEventListener('change', (e) => { if (e.target.name === 'first') { drawCloud(); (qs('[data-cloud-make]').hidden ? cloudForm.name : cloudForm.account).focus(); } });
+// A dialog closed (Escape, the backdrop, Close): a link step waiting for its code is given up, its stretched password zeroed.
+ui.onclose = forgetFirst;
 function forgetFirst() {
+  forgetSecond(cloudSecond);
+  cloudSecond = null;
   if (!first) return;
   first.device.forget();
   first = null;
+}
+/** The link step's end: the account's key (from the head and the stretched password) sealed for this drive, the drive added, the account opened. */
+async function linkDrive(device, who, head, pw) {
+  const key = fmt.openVaultWith(head, pw);
+  const sealed = dev.sealKey(key, drive.key);
+  try { await backend.devices.add({ pub: device.pub, sig: await signed(device, 'link'), box: sealed.box, nonce: sealed.nonce, device: '' }); } catch (e2) { memzero(key); throw e2; }
+  forgetFirst();
+  await openAccount(who, key);
+  toast(`The drive is linked to ${who.name}: from now on it opens the account on its own.`);
 }
 /** The drive's answer to a fresh challenge from this server, for one action (login, join or link). */
 async function signed(device, action) {
@@ -455,14 +534,15 @@ async function openAccount(who, key, created = false) {
 cloudForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   cloudErr.textContent = '';
-  const mode = first ? (qs('input[name=first]:checked', cloudForm)?.value === 'link' || signup === 'off' ? 'link' : 'make') : 'login';
+  const mode = cloudSecond ? 'second' : first ? (qs('input[name=first]:checked', cloudForm)?.value === 'link' || signup === 'off' ? 'link' : 'make') : 'login';
+  if (mode === 'second' && !/^\d{6}$/.test(cloudForm.code2.value.trim())) { cloudErr.textContent = 'Type the six digits from the mail.'; cloudForm.code2.focus(); return; }
   if (mode === 'make' && signup === 'invite' && cloudForm.code.value.trim() === '') { cloudErr.textContent = 'Type the invite code you were given.'; cloudForm.code.focus(); return; }
   if (mode === 'make' && cloudForm.onlinepw.value === '') { cloudErr.textContent = 'Choose a password for the account online.'; cloudForm.onlinepw.focus(); return; }
   if (mode === 'make' && [...cloudForm.onlinepw.value].length < fmt.MIN_PASSWORD) { cloudErr.textContent = `Use at least ${fmt.MIN_PASSWORD} characters (a few words is good).`; cloudForm.onlinepw.focus(); return; }
   if (mode === 'make' && cloudForm.onlinepw.value !== cloudForm.onlinepw2.value) { cloudErr.textContent = 'The two passwords aren\'t the same.'; cloudForm.onlinepw2.focus(); return; }
   if (mode === 'link' && cloudForm.name.value.trim() === '') { cloudErr.textContent = 'Type your account\'s name.'; cloudForm.name.focus(); return; }
   if (mode === 'link' && cloudForm.webpw.value === '') { cloudErr.textContent = 'Type the account\'s password.'; cloudForm.webpw.focus(); return; }
-  ui.busy(cloudForm, true, mode === 'login' ? 'Asking the server about this drive…' : mode === 'make' ? 'Making the account… a strong password takes a moment.' : 'Signing in… a strong password takes a moment.');
+  ui.busy(cloudForm, true, mode === 'login' ? 'Asking the server about this drive…' : mode === 'make' ? 'Making the account… a strong password takes a moment.' : mode === 'second' ? 'Checking the code…' : 'Signing in… a strong password takes a moment.');
   let pw = null;
   try {
     await fmt.ready;
@@ -490,18 +570,33 @@ cloudForm.addEventListener('submit', async (e) => {
         head: online.head, secret: fmt.loginSecret(pw), box: sealed.box, nonce: sealed.nonce, device: '' });
       forgetFirst();
       await openAccount(who, new Uint8Array(drive.key), true);
+    } else if (mode === 'second') {
+      const { device } = first;
+      const s = cloudSecond;
+      let who;
+      let head;
+      try { ({ who, head, pw } = await secondStep(backend, s, cloudForm.code2.value.trim())); } catch (e2) {
+        if (s.over) { cloudSecond = null; cloudForm.code2.value = ''; }
+        throw e2;
+      }
+      cloudSecond = null;
+      await linkDrive(device, who, head, pw);
     } else {
       const { device } = first;
       await tick();
+      const got = await signIn(backend, cloudForm.name.value.trim(), cloudForm.webpw.value);
+      if (got.second) {
+        cloudSecond = got.second;
+        cloudForm.webpw.value = '';
+        ui.busy(cloudForm, false);
+        drawCloud();
+        cloudForm.code2.focus();
+        return;
+      }
       let who;
       let head;
-      ({ who, head, pw } = await signIn(backend, cloudForm.name.value.trim(), cloudForm.webpw.value));
-      const key = fmt.openVaultWith(head, pw);
-      const sealed = dev.sealKey(key, drive.key);
-      try { await backend.devices.add({ pub: device.pub, sig: await signed(device, 'link'), box: sealed.box, nonce: sealed.nonce, device: '' }); } catch (e2) { memzero(key); throw e2; }
-      forgetFirst();
-      await openAccount(who, key);
-      toast(`The drive is linked to ${who.name}: from now on it opens the account on its own.`);
+      ({ who, head, pw } = got);
+      await linkDrive(device, who, head, pw);
     }
   } catch (e2) {
     drawCloud();
@@ -641,6 +736,97 @@ qs('[data-settings]').addEventListener('click', () => {
   deleteForm.reset();
   qs('[data-delete-error]').textContent = '';
   drawDevices();
+  loadSecond();
+});
+
+// The second step when signing in (web/src/Second.php): off, an address and a code to it, the code back (on), off again with the password.
+const secondForm = qs('[data-second-form]');
+/** What the server says of this account's second step ({kind, hint} or null), whether it can send mail, and the enrolment's pending code (and the address's hint) while one is out. */
+let secondState = { on: null, mail: false, pending: null, hint: '' };
+const secondMode = () => (secondState.on ? 'stop' : secondState.pending ? 'confirm' : 'ask');
+function drawSecondForm() {
+  const { on, mail, pending, hint } = secondState;
+  const mode = secondMode();
+  qs('[data-second-ask]').hidden = mode !== 'ask' || !mail;
+  qs('[data-second-confirm]').hidden = mode !== 'confirm';
+  qs('[data-second-stop]').hidden = mode !== 'stop';
+  qs('[data-second-cancel]').hidden = mode !== 'confirm';
+  const go = qs('[data-second-go]');
+  go.hidden = mode === 'ask' && !mail;
+  go.textContent = mode === 'ask' ? 'Send a code' : mode === 'confirm' ? 'Turn it on' : 'Turn it off';
+  go.classList.toggle('danger', mode === 'stop');
+  qs('[data-second-status]').textContent = on
+    ? `On: after your password, a code mailed to ${on.hint} is asked for too, so the password alone isn't enough. Your drives open the account without it: a drive is already something you have. Lost the mailbox? A drive still opens the account; otherwise the server's admin turns this off (php web/bin/xevault second <name> off, on the server).`
+    : pending ? `A code was mailed to ${hint}: type it here, and the step is on. Nothing came? Look in the spam folder, or Cancel and check the address.`
+      : mail ? 'Off. With it on, signing in with your name and password also takes a code mailed to you, so the password alone isn\'t enough. Your drives open the account without it: a drive is already something you have.'
+        : 'Off, and it can\'t be turned on here yet: this server can\'t send mail. Its admin sets that up on the server (php web/bin/xevault mail).';
+}
+async function loadSecond() {
+  secondForm.reset();
+  qs('[data-second-error]').textContent = '';
+  secondState = { on: null, mail: false, pending: null, hint: '' };
+  qs('[data-second-status]').textContent = 'Looking…';
+  qsa('[data-second-ask], [data-second-confirm], [data-second-stop], [data-second-cancel], [data-second-go]').forEach((el) => { el.hidden = true; });
+  let me;
+  try { me = await backend.me(); } catch (e) { qs('[data-second-status]').textContent = e.message; return; }
+  secondState.on = me.second ?? null;
+  secondState.mail = me.mail === true;
+  drawSecondForm();
+}
+qs('[data-second-cancel]').addEventListener('click', () => {
+  secondState.pending = null;
+  secondForm.code.value = '';
+  qs('[data-second-error]').textContent = '';
+  drawSecondForm();
+});
+secondForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const errEl = qs('[data-second-error]');
+  errEl.textContent = '';
+  const mode = secondMode();
+  if (mode === 'ask' && secondForm.to.value.trim() === '') { errEl.textContent = 'Type your email address.'; secondForm.to.focus(); return; }
+  if (mode === 'confirm' && !/^\d{6}$/.test(secondForm.code.value.trim())) { errEl.textContent = 'Type the six digits from the mail.'; secondForm.code.focus(); return; }
+  if (mode === 'stop' && secondForm.password.value === '') { errEl.textContent = 'Type the account\'s password.'; secondForm.password.focus(); return; }
+  qsa('button, input', secondForm).forEach((el) => { el.disabled = true; });
+  let pw = null;
+  let focus = null;
+  try {
+    if (mode === 'ask') {
+      const r = await backend.second.ask(secondForm.to.value.trim());
+      secondState.pending = r.pending;
+      secondState.hint = r.hint;
+      drawSecondForm();
+      focus = secondForm.code;
+    } else if (mode === 'confirm') {
+      const r = await backend.second.confirm(secondState.pending, secondForm.code.value.trim());
+      secondState.on = r.second;
+      secondState.pending = null;
+      secondForm.reset();
+      drawSecondForm();
+      toast(`From now on, signing in as ${state.place.name} with the password also takes a code mailed to ${r.second.hint}.`);
+    } else {
+      // The password once more: its sign-in secret, stretched with the account's own head, as a sign-in makes it.
+      const head = await backend.head();
+      await tick();
+      pw = fmt.stretch(secondForm.password.value, head);
+      await backend.second.off(fmt.loginSecret(pw));
+      secondState.on = null;
+      secondForm.reset();
+      drawSecondForm();
+      toast('The second step is off: the name and password alone sign in again.');
+    }
+  } catch (e2) {
+    errEl.textContent = e2.message;
+    if (gone(e2)) {
+      secondState.pending = null;
+      secondForm.code.value = '';
+      drawSecondForm();
+    }
+  } finally {
+    memzero(pw);
+    qsa('button, input', secondForm).forEach((el) => { el.disabled = false; });
+    focus?.focus();
+  }
 });
 qs('[data-only-drives]').addEventListener('change', async (e) => {
   const on = e.target.checked;
@@ -702,6 +888,7 @@ accountForm.addEventListener('submit', async (e) => {
 ui.onlock = () => {
   if (signedIn) backend.logout();
   signedIn = false;
+  dropSecond();
   store.backend = backend;
   forgetDrive();
   forgetFirst();

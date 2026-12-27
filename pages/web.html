@@ -10,13 +10,21 @@
             <p class="or" data-or>or sign in to an account</p>
         </div>
         <form class="unlock" data-signin>
-            <label class="field">Name <input name="name" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="40" data-name></label>
-            <label class="field" data-code-field hidden>Invite code <input name="code" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" data-code></label>
-            <label class="field">Vault password <input type="password" name="password" autocomplete="current-password" spellcheck="false" data-pw></label>
-            <label class="field" data-new hidden>The same again <input type="password" name="password2" autocomplete="new-password" spellcheck="false"></label>
-            <p class="small muted" data-new hidden>Choose a password of at least 10 characters (a few words is good). It never leaves this browser: the server can't open your vault, and can't give the password back to you either, so keep it somewhere safe.</p>
+            <div class="unlock" data-first-step>
+                <label class="field">Name <input name="name" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="40" data-name></label>
+                <label class="field" data-code-field hidden>Invite code <input name="code" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" data-code></label>
+                <label class="field">Vault password <input type="password" name="password" autocomplete="current-password" spellcheck="false" data-pw></label>
+                <label class="field" data-new hidden>The same again <input type="password" name="password2" autocomplete="new-password" spellcheck="false"></label>
+                <p class="small muted" data-new hidden>Choose a password of at least 10 characters (a few words is good). It never leaves this browser: the server can't open your vault, and can't give the password back to you either, so keep it somewhere safe.</p>
+            </div>
+            <!-- The second step, for an account that has one (web/src/Second.php): the code mailed after the password. -->
+            <div class="unlock" data-second-step hidden>
+                <p class="small" data-second-note></p>
+                <label class="field">The code from the mail <input name="code2" inputmode="numeric" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="6" data-second-code></label>
+                <p class="small muted">Nothing came? Look in the spam folder. The code is good for ten minutes; after that, sign in again for a new one.</p>
+            </div>
             <p class="small bad-text" data-error></p>
-            <div class="buttons"><span class="grow small muted" data-busy></span><button type="submit" class="primary" data-go>Sign in</button></div>
+            <div class="buttons"><button type="button" class="link" data-second-back hidden>Back</button><span class="grow small muted" data-busy></span><button type="submit" class="primary" data-go>Sign in</button></div>
         </form>
         <p class="small muted lock-note" data-switch hidden><button type="button" class="link" data-toggle>New here? Create an account</button></p>
         <!-- A drive plugged into this phone or computer, opened in this browser alone (js/backend-files.js): its xe-vault folder picked, or its files; the drive's password. -->
@@ -50,7 +58,7 @@
             <p class="small summary" data-cloud-status hidden></p>
             <div class="first-use" data-cloud-first hidden>
                 <p class="small" data-cloud-first-note></p>
-                <fieldset class="server-rule">
+                <fieldset class="server-rule" data-cloud-choices>
                     <legend>What to do</legend>
                     <label data-cloud-make-choice><input type="radio" name="first" value="make" checked> Make an account for this drive</label>
                     <label><input type="radio" name="first" value="link"> Link the drive to an account I have here</label>
@@ -63,9 +71,15 @@
                     <p class="small muted">Not the drive's password: if someone learns one, the other still stands. The drive opens the account on its own; the online password is for signing in without it, from any browser. The account's vault is this drive's, with the same key.</p>
                 </div>
                 <div class="first-fields" data-cloud-link hidden>
-                    <label class="field">Your account's name <input name="name" maxlength="40" autocapitalize="none" spellcheck="false" autocomplete="username"></label>
-                    <label class="field">Its password <input type="password" name="webpw" spellcheck="false" autocomplete="current-password"></label>
-                    <p class="small muted">Once, here: the account's key is sealed for this drive and kept by the server, which can't open it. After that the drive opens the account on its own.</p>
+                    <div class="first-fields" data-cloud-link-fields>
+                        <label class="field">Your account's name <input name="name" maxlength="40" autocapitalize="none" spellcheck="false" autocomplete="username"></label>
+                        <label class="field">Its password <input type="password" name="webpw" spellcheck="false" autocomplete="current-password"></label>
+                        <p class="small muted">Once, here: the account's key is sealed for this drive and kept by the server, which can't open it. After that the drive opens the account on its own.</p>
+                    </div>
+                    <div class="first-fields" data-cloud-second hidden>
+                        <p class="small" data-cloud-second-note></p>
+                        <label class="field">The code from the mail <input name="code2" inputmode="numeric" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="6"></label>
+                    </div>
                 </div>
             </div>
         </div>

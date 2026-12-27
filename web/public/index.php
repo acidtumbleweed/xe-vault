@@ -8,12 +8,16 @@
  *
  *   GET  /, /join/<token>      the page (sign in, or join with an invite)
  *   GET  /js/*, /vendor/*, /app.css, /icon.png   the page's files, from public/
- *   GET  /api/me               {name, admin, signup, firstAdmin}: who's signed in (null when nobody) and whether they're the admin,
- *                              the server's rule for new accounts (open | invite | off), whether the first account made becomes the admin
+ *   GET  /api/me               {name, admin, signup, firstAdmin, mail, second}: who's signed in (null when nobody) and whether they're the admin,
+ *                              the server's rule for new accounts (open | invite | off), whether the first account made becomes the admin,
+ *                              whether this server can send mail, and the signed-in account's second step ({kind, hint} or null)
  *   POST /api/invite           {code}                 → {ok}: the code is good (a /join/<code> link, checked before the form)
  *   POST /api/kdf              {name}                 → {salt, ops, mem}: to stretch the password with (made up for a name that isn't an account)
  *   POST /api/join             {name, code?, head, secret} → {name, admin}, signed in: a new account, its vault's head, its sign-in verifier
- *   POST /api/login            {name, secret}         → {name, admin}, signed in
+ *   POST /api/login            {name, secret}         → {name, admin}, signed in; or, for an account with a second step (web/src/Second.php),
+ *                              {second: 'email', pending, hint, sent}: a code was mailed (or still stands), and nobody is signed in yet
+ *   POST /api/login/second     {pending, code}        → {name, admin}, signed in: the code from the mail; 422 {error, gone: true} once the
+ *                              pending sign-in ran out or was missed five times (sign in again)
  *   POST /api/logout           → {ok}
  *   a drive as the way in (public/js/device.js: a signing key made from the drive's vault key; web/src/Devices.php):
  *   POST /api/device/challenge {pub}                  → {challenge}: one-time, two minutes, for this device to sign under this host
@@ -34,6 +38,9 @@
  *   POST /api/account/rename   {name}                 → {name}
  *   POST /api/account/drive-only {on}                 → {driveOnly}: the account opens with one of its drives alone; a name and password get a 403 (Accounts::DRIVE_ONLY)
  *   POST /api/account/delete   {secret}               → {ok}: the account and everything of it, gone (the sign-in secret asked again; not the admin's)
+ *   POST /api/account/second/ask     {to}            → {pending, hint}: a second sign-in step: a code is mailed to the address
+ *   POST /api/account/second/confirm {pending, code} → {second}: the code came back; the step is on (name + password sign-ins take a code from then on)
+ *   POST /api/account/second/off     {secret}        → {second: null}: the step off (the sign-in secret asked again)
  *   POST /api/sessions/end-others                     → {ended}: every other session of the account ends
  *   the admin, signed in (403 for anyone else):
  *   POST /api/admin            → {admin, signup, accounts: [{name, created, seen, bytes, items, admin, drives}], invites, maxAccounts, quota}
@@ -47,8 +54,8 @@
  *   carries the header X-Xe-Vault-Token, or whose Origin is an app on the person's own computer (http://127.0.0.1,
  *   localhost), runs in token mode: the session cookie counts for nothing (so another site can never act on it), the
  *   sign-ins answer {token} instead of setting one, CORS lets that origin read the answers, and the admin's and the
- *   account's own settings (a new password, a new name, drive-only, deleting it, ending its other sessions) are
- *   refused: those are for the page on this site. Any other origin is refused as before.
+ *   account's own settings (a new password, a new name, drive-only, the second step, deleting it, ending its other
+ *   sessions) are refused: those are for the page on this site. Any other origin is refused as before.
  *
  * Apache/LiteSpeed: web/public/.htaccess sends every path here. php -S: php -S 127.0.0.1:8200 web/public/index.php
  * (XEVAULT_WEB_CONFIG=<file> for a config elsewhere than web/config.php).
@@ -63,7 +70,10 @@ use XeVault\Web\Accounts;
 use XeVault\Web\Admin;
 use XeVault\Web\Config;
 use XeVault\Web\Devices;
+use XeVault\Web\Gone;
 use XeVault\Web\Limits;
+use XeVault\Web\Mail;
+use XeVault\Web\Second;
 use XeVault\Web\Sessions;
 use XeVault\Web\Wait;
 
@@ -170,7 +180,8 @@ if ($method === 'GET')
     {
         $id = Sessions::Current();
         $a = $id === null ? null : Accounts::ById($id);
-        Http::JsonOut(['name' => $a['name'] ?? null, 'admin' => $a !== null && Admin::Is($a['id']), 'signup' => $config['signup'], 'firstAdmin' => Admin::Vacant()]);
+        Http::JsonOut(['name' => $a['name'] ?? null, 'admin' => $a !== null && Admin::Is($a['id']), 'signup' => $config['signup'], 'firstAdmin' => Admin::Vacant(),
+            'mail' => Mail::Ready(), 'second' => $a === null ? null : Second::Of($a)]);
     }
     if ($path !== '/' && !preg_match('~^/join/[A-Za-z0-9_-]{16,64}/?$~', $path))
         Http::JsonOut(['error' => 'No such thing.'], 404);
@@ -243,6 +254,16 @@ try
             Limits::Clear($pair);
             if (!empty($a['driveOnly']))
                 Http::JsonOut(['error' => Accounts::DRIVE_ONLY], 403);
+            // A second step: the code is mailed and the page asks for it; the session starts at /api/login/second.
+            if (!empty($a['second']))
+                Http::JsonOut(Second::Begin($a, $host));
+            Http::JsonOut(['name' => $a['name'], 'admin' => Admin::Is($a['id'])] + $signedIn($a['id']));
+        case '/api/login/second':
+            Limits::Check("ip:$ip", 20);
+            try { $id = Second::Finish((string)($b['pending'] ?? ''), (string)($b['code'] ?? '')); }
+            catch (\InvalidArgumentException $e) { Limits::Fail("ip:$ip", 20); throw $e; }
+            $a = Accounts::ById($id) ?? throw new Gone(Second::GONE);
+            Accounts::Touch($a);
             Http::JsonOut(['name' => $a['name'], 'admin' => Admin::Is($a['id'])] + $signedIn($a['id']));
         case '/api/logout':
             Sessions::End();
@@ -349,6 +370,16 @@ try
     // The account's own settings and the admin's: for the page on this site, never a client with a token.
     if ($remote && (str_starts_with($path, '/api/account/') || $path === '/api/sessions/end-others' || str_starts_with($path, '/api/admin')))
         Http::JsonOut(['error' => 'That\'s done on the server\'s own page, signed in there.'], 403);
+    /** The password once more (its sign-in secret in the body), counted like a sign-in: before the second step goes off, before the account does. */
+    $passwordAgain = function () use ($a, $b, $ip): void {
+        Limits::Check("name:{$a['name']}@$ip");
+        $secret = (string)($b['secret'] ?? '');
+        if (!preg_match('~^[0-9a-f]{64}$~', $secret) || !hash_equals($a['verifier'], Accounts::Verifier($secret)))
+        {
+            Limits::Fail("name:{$a['name']}@$ip");
+            throw new \RuntimeException('The password isn\'t right.');
+        }
+    };
     switch ($path)
     {
         case '/api/account/rename':
@@ -357,17 +388,20 @@ try
         case '/api/account/drive-only':
             $a = Accounts::SetDriveOnly($a, !empty($b['on']));
             Http::JsonOut(['driveOnly' => !empty($a['driveOnly'])]);
+        // A second sign-in step, a code mailed to the person: the address and a code to it, the code back (on), off with the password.
+        case '/api/account/second/ask':
+            Http::JsonOut(Second::Ask($a, (string)($b['to'] ?? ''), $host));
+        case '/api/account/second/confirm':
+            Http::JsonOut(['second' => Second::Of(Second::Confirm($a, (string)($b['pending'] ?? ''), (string)($b['code'] ?? '')))]);
+        case '/api/account/second/off':
+            $passwordAgain();
+            Second::Off($a);
+            Http::JsonOut(['second' => null]);
         case '/api/account/delete':
-            // The password once more (its sign-in secret), counted like a sign-in; the admin's place is handed over first, on the server.
+            // The admin's place is handed over first, on the server.
             if (Admin::Is($a['id']))
                 throw new \InvalidArgumentException('The admin\'s account stays: on the server, php web/bin/xevault admin <name> hands the place to someone else first.');
-            Limits::Check("name:{$a['name']}@$ip");
-            $secret = (string)($b['secret'] ?? '');
-            if (!preg_match('~^[0-9a-f]{64}$~', $secret) || !hash_equals($a['verifier'], Accounts::Verifier($secret)))
-            {
-                Limits::Fail("name:{$a['name']}@$ip");
-                throw new \RuntimeException('The password isn\'t right.');
-            }
+            $passwordAgain();
             Accounts::Remove($a['name']);
             Sessions::End();
             Http::JsonOut(['ok' => true]);
@@ -409,6 +443,10 @@ catch (Wait $e)
 catch (Stale $e)
 {
     Http::JsonOut(['error' => $e->getMessage()], 409);
+}
+catch (Gone $e)
+{
+    Http::JsonOut(['error' => $e->getMessage(), 'gone' => true], 422);
 }
 catch (\InvalidArgumentException | \RuntimeException $e)
 {

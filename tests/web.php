@@ -14,7 +14,10 @@ use XeVault\Web\Accounts;
 use XeVault\Web\Admin;
 use XeVault\Web\Devices;
 use XeVault\Web\Config;
+use XeVault\Web\Gone;
 use XeVault\Web\Limits;
+use XeVault\Web\Mail;
+use XeVault\Web\Second;
 use XeVault\Web\Wait;
 
 require __DIR__ . '/../web/autoload.php';
@@ -32,13 +35,35 @@ $pepper = bin2hex(random_bytes(32));
 function web_config(array $over = []): void
 {
     global $tmp, $pepper;
-    $c = $over + ['data' => "$tmp/data", 'pepper' => $pepper, 'quota' => 200000, 'max_items' => 4, 'session_idle' => 30, 'session_max' => 12, 'https' => false];
+    @mkdir("$tmp/outbox", 0700, true);
+    $c = $over + ['data' => "$tmp/data", 'pepper' => $pepper, 'quota' => 200000, 'max_items' => 4, 'session_idle' => 30, 'session_max' => 12, 'https' => false,
+        'mail' => ['transport' => 'folder', 'dir' => "$tmp/outbox"]];
     file_put_contents("$tmp/config.php", '<?php return ' . var_export($c, true) . ';');
     Config::Reset();
 }
 web_config();
 putenv("XEVAULT_WEB_CONFIG=$tmp/config.php");
 defined('PW') || define('PW', 'correct horse battery staple');
+
+/** The last mail the folder transport wrote (headers and body), and how many there are. */
+function last_mail(): string
+{
+    global $tmp;
+    $files = glob("$tmp/outbox/*.eml") ?: [];
+    sort($files);
+    return $files ? (string)file_get_contents(end($files)) : '';
+}
+function mails(): int
+{
+    global $tmp;
+    return count(glob("$tmp/outbox/*.eml") ?: []);
+}
+/** The six-digit code in a mail. */
+function code_in(string $mail): string
+{
+    preg_match('~\b(\d{6})\b~', $mail, $m);
+    return $m[1] ?? '';
+}
 
 /** A vault's head and key, as the page makes them (here: xe-agent's PHP on a scratch folder), and the sign-in secret for the password. */
 function vault_for(string $password): array
@@ -86,6 +111,16 @@ test('the config: read from the folder it is in (the CLI in the project, the dat
     web_config();
     same([false, 'invite'], [Config::Get()['first_admin'], Config::Get()['signup']], 'the defaults');
     // Written: the data folder first, booleans as words, read back the same; the next Get() sees it.
+    web_config(['mail' => 'yes']);
+    rejected(fn() => Config::Get(), 'mail needs a transport');
+    web_config(['mail' => ['transport' => 'smtp', 'host' => 'smtp.example.com']]);
+    rejected(fn() => Config::Get(), 'needs port');
+    web_config(['mail' => ['transport' => 'php', 'from' => 'not an address']]);
+    rejected(fn() => Config::Get(), 'sender address');
+    web_config(['mail' => null]);
+    ok(!isset(Config::Get()['mail']), 'null = none');
+    web_config();
+    same('folder', Config::Get()['mail']['transport']);
     Config::Write(['signup' => 'open', 'first_admin' => true] + Config::Get());
     $text = file_get_contents("$tmp/config.php");
     ok(str_starts_with($text, "<?php\n") && preg_match("~^    'data' => ~m", $text) && str_contains($text, "'first_admin' => true,") && str_contains($text, "'https' => false,"), $text);
@@ -352,6 +387,123 @@ test('limits: after five misses a key waits, longer each time; a success clears 
     Clock::$now -= 7200;
     foreach (glob(Config::Dir('limits') . '/*.json') as $f)
         unlink($f);
+});
+
+test('mail: the folder transport writes the message; SMTP talks to a server (a fake one here: EHLO, AUTH LOGIN, the envelope, a dot-stuffed message, QUIT) and refuses to go on with a wrong password; addresses checked and hinted', function () use ($tmp) {
+    same('j***@example.com', Mail::Hint('jeff@example.com'));
+    same('Jeff@Example.com', Mail::CheckAddress(' Jeff@Example.com '));
+    foreach (['', 'jeff', 'jeff@', '@example.com', "jeff@example.com\nBcc: x@y.z", 'jeff@example.com, bob@example.com', str_repeat('a', 250) . '@x.com'] as $bad)
+        rejected(fn() => Mail::CheckAddress($bad), 'isn\'t one', InvalidArgumentException::class);
+    ok(Mail::Ready());
+    $before = mails();
+    Mail::Send('ann@example.com', 'Hello ✓ there', "Line one.\n.a line that starts with a dot\nBye\n\n");
+    same($before + 1, mails());
+    $mail = last_mail();
+    ok(str_contains($mail, "To: ann@example.com\r\n") && str_contains($mail, 'Subject: =?UTF-8?B?' . base64_encode('Hello ✓ there') . "?=\r\n") && str_contains($mail, "From: xe-vault <xe-vault@localhost>\r\n"), $mail);
+    ok(str_ends_with($mail, "\r\n\r\nLine one.\r\n.a line that starts with a dot\r\nBye\r\n"), json_encode($mail));
+    // SMTP against the fake server: the dialogue it logs.
+    $fake = function (string $pass) use ($tmp): array {
+        $sock = stream_socket_server('tcp://127.0.0.1:0');
+        $port = (int)substr(stream_socket_get_name($sock, false), strrpos(stream_socket_get_name($sock, false), ':') + 1);
+        fclose($sock);
+        $log = "$tmp/smtp-$port.log";
+        $proc = proc_open(['php', 'tests/smtp-fake.php', (string)$port, $log], [], $pipes, dirname(__DIR__));
+        for ($i = 0; $i < 100; $i++)
+        {
+            usleep(20_000);
+            if (@fsockopen('127.0.0.1', $port, $c, $m, 0.2))
+                break;
+        }
+        web_config(['mail' => ['transport' => 'smtp', 'host' => '127.0.0.1', 'port' => $port, 'user' => 'vault@example.com', 'pass' => $pass, 'from' => 'vault@example.com', 'name' => 'The vault']]);
+        $e = null;
+        try { Mail::Send('ann@example.com', 'Your code', "123456 is your code.\n.dot\n"); }
+        catch (\Throwable $e) { }
+        proc_close($proc);
+        return [$e, (string)@file_get_contents($log)];
+    };
+    [$e, $log] = $fake('sekret');
+    same(null, $e?->getMessage());
+    foreach (["C: EHLO ", "C: AUTH LOGIN\n", 'C: ' . base64_encode('vault@example.com') . "\n", 'C: ' . base64_encode('sekret') . "\n", "C: MAIL FROM:<vault@example.com>\n", "C: RCPT TO:<ann@example.com>\n", "C: DATA\n",
+        "D: From: The vault <vault@example.com>\n", "D: To: ann@example.com\n", "D: Subject: Your code\n", "D: Content-Type: text/plain; charset=utf-8\n", "D: \nD: 123456 is your code.\nD: ..dot\nD: .\n", "C: QUIT\n"] as $want)
+        ok(str_contains($log, $want), "the dialogue lacks " . json_encode($want) . ":\n$log");
+    [$e, $log] = $fake('wrong');
+    ok($e !== null && str_contains($e->getMessage(), 'password') && str_contains($e->getMessage(), '535'), (string)$e?->getMessage());
+    ok(!str_contains($log, 'MAIL FROM'), 'nothing sent after the refusal');
+    web_config();
+    rejected(fn() => Mail::Send('nope', 'x', 'y'), 'isn\'t one');
+});
+
+test('the second step: an address and a code mailed to it, the code back turns it on; a sign-in then gets a code (one at a time, five tries, ten minutes), the mails per account counted; off again; the address sealed', function () {
+    web_config();
+    [$head, , $secret] = vault_for(PW);
+    $a = Accounts::Create('sue', $head, $secret);
+    same(null, Second::Of($a));
+    rejected(fn() => Second::Ask($a, 'not an address', 'vault.test'), 'isn\'t one');
+    $before = mails();
+    $ask = Second::Ask($a, ' Sue@Example.com ', 'vault.test');
+    same(['pending', 'hint'], array_keys($ask));
+    same('S***@Example.com', $ask['hint']);
+    same($before + 1, mails());
+    $mail = last_mail();
+    $code = code_in($mail);
+    ok(preg_match('~^\d{6}$~', $code) === 1, $mail);
+    ok(str_contains($mail, "To: Sue@Example.com\r\n") && str_contains($mail, "Subject: $code is your xe-vault code") && str_contains($mail, "$code is your code to turn on the second sign-in step for sue on vault.test."), $mail);
+    rejected(fn() => Second::Confirm($a, 'nonsense', $code), 'send a new one', Gone::class);
+    rejected(fn() => Second::Confirm($a, $ask['pending'], '12345'), '4 tries left', InvalidArgumentException::class);
+    rejected(fn() => Second::Confirm($a, $ask['pending'], $code === '000000' ? '000001' : '000000'), '3 tries left');
+    $a = Second::Confirm($a, $ask['pending'], " $code ");
+    same(['kind' => 'email', 'hint' => 'S***@Example.com'], Second::Of($a));
+    same(['kind' => 'email', 'hint' => 'S***@Example.com'], Second::Of(Accounts::ByName('sue')), 'written');
+    $raw = (string)file_get_contents(Accounts::Root($a['id']) . '/account.json');
+    ok(!str_contains(strtolower($raw), 'example.com'), 'the address isn\'t in the clear: ' . $raw);
+    same('Sue@Example.com', Second::Open($a['second']['to']));
+    rejected(fn() => Second::Open('deadbeef'), 'pepper changed');
+    rejected(fn() => Second::Confirm($a, $ask['pending'], $code), 'send a new one', Gone::class);
+    // A sign-in: the code mailed once; another sign-in meanwhile gets the same pending step and no mail.
+    $n = mails();
+    $b = Second::Begin($a, 'vault.test');
+    same(['second' => 'email', 'hint' => 'S***@Example.com', 'sent' => true], array_diff_key($b, ['pending' => 1]));
+    ok(preg_match('~^[0-9a-f]{16}:[0-9a-f]{32}$~', $b['pending']) === 1, $b['pending']);
+    same($n + 1, mails());
+    $mail = last_mail();
+    ok(str_contains($mail, code_in($mail) . ' is your code to sign in to vault.test as sue.'), $mail);
+    $again = Second::Begin($a, 'vault.test');
+    same([$b['pending'], false], [$again['pending'], $again['sent']]);
+    same($n + 1, mails(), 'nothing more mailed');
+    rejected(fn() => Second::Finish('nonsense', code_in($mail)), 'sign in again', Gone::class);
+    rejected(fn() => Second::Finish(bin2hex(random_bytes(8)) . ':' . bin2hex(random_bytes(16)), code_in($mail)), 'sign in again', Gone::class);
+    for ($i = 4; $i >= 1; $i--)
+        rejected(fn() => Second::Finish($b['pending'], '999999'), "$i " . ($i === 1 ? 'try' : 'tries') . ' left');
+    rejected(fn() => Second::Finish($b['pending'], '999999'), 'sign in again', Gone::class);
+    rejected(fn() => Second::Finish($b['pending'], code_in($mail)), 'sign in again', Gone::class);
+    // Burned: the next sign-in mails a new code.
+    $c = Second::Begin($a, 'vault.test');
+    ok($c['pending'] !== $b['pending'] && $c['sent'], json_encode($c));
+    same($n + 2, mails());
+    same($a['id'], Second::Finish($c['pending'], code_in(last_mail())));
+    rejected(fn() => Second::Finish($c['pending'], code_in(last_mail())), 'sign in again', Gone::class);
+    // Ten minutes on, a code is gone.
+    $d = Second::Begin($a, 'vault.test');
+    Clock::$now += Second::TTL + 1;
+    rejected(fn() => Second::Finish($d['pending'], code_in(last_mail())), 'sign in again', Gone::class);
+    Clock::$now -= Second::TTL + 1;
+    same([], glob(Config::Dir('pending') . '/*.json'), 'nothing left waiting');
+    // The mails for one account are counted like misses (Limits: MAILS free, then a wait, longer each time).
+    Limits::Clear('mail:' . $a['id']);
+    for ($i = 0; $i <= Second::MAILS; $i++)
+        Second::Ask($a, 'sue@example.com', 'vault.test');
+    rejected(fn() => Second::Ask($a, 'sue@example.com', 'vault.test'), 'wait 1 minute', Wait::class);
+    rejected(fn() => Second::Begin($a, 'vault.test'), 'wait 1 minute', Wait::class);
+    Limits::Clear('mail:' . $a['id']);
+    $a = Second::Off($a);
+    same(null, Second::Of($a));
+    same(null, Second::Of(Accounts::ByName('sue')));
+    same([], glob(Config::Dir('pending') . '/*.json'), 'off takes the pending steps with it');
+    // No mail set up: the step can't be asked for.
+    web_config(['mail' => null]);
+    rejected(fn() => Second::Ask($a, 'sue@example.com', 'vault.test'), 'can\'t send mail');
+    web_config();
+    Accounts::Remove('sue');
 });
 
 test('the web routes on php -S: join, sign in, the vault behind the session, the quota, the admin\'s, a new password, out', function () use ($tmp) {
@@ -677,6 +829,53 @@ test('the web routes on php -S: join, sign in, the vault behind the session, the
         same([200, 0], [$status, $d['ended']]);
         $jars['b'] = [];
         $jars['d'] = [];
+        // The second step: jeff (on a) gives an address and gets a code (the folder transport: a file), turns it on; a name + password sign-in on d then takes the code.
+        [$status, $d] = $call('GET', '/api/me');
+        same([true, null], [$d['mail'], $d['second']], json_encode($d));
+        [$status, $d] = $call('POST', '/api/account/second/ask', ['to' => 'not an address']);
+        same(422, $status);
+        ok(str_contains($d['error'], 'isn\'t one'), $d['error']);
+        [$status, $d] = $call('POST', '/api/account/second/ask', ['to' => 'Jeff@Example.com']);
+        same([200, 'J***@Example.com'], [$status, $d['hint'] ?? null], json_encode($d));
+        $pend = $d['pending'];
+        $mail = last_mail();
+        ok(str_contains($mail, "To: Jeff@Example.com\r\n") && str_contains($mail, "turn on the second sign-in step for jeff on 127.0.0.1:$port."), $mail);
+        $code = code_in($mail);
+        [$status, $d] = $call('POST', '/api/account/second/confirm', ['pending' => $pend, 'code' => $code === '000000' ? '000001' : '000000']);
+        same(422, $status);
+        ok(str_contains($d['error'], '4 tries left') && empty($d['gone']), json_encode($d));
+        [$status, $d] = $call('POST', '/api/account/second/confirm', ['pending' => $pend, 'code' => $code]);
+        same([200, 'email', 'J***@Example.com'], [$status, $d['second']['kind'] ?? null, $d['second']['hint'] ?? null], json_encode($d));
+        [$status, $d] = $call('GET', '/api/me');
+        same('email', $d['second']['kind'] ?? null);
+        [$status, $d] = $call('POST', '/api/login', ['name' => 'jeff', 'secret' => $secret2], ['X-Xe-Vault: 1'], 'application/json', 'd');
+        same([200, 'email', true], [$status, $d['second'] ?? null, $d['sent'] ?? null], json_encode($d));
+        same([], $jars['d'], 'the password alone: no session');
+        $pend = $d['pending'];
+        $code = code_in(last_mail());
+        [$status, $d] = $call('POST', '/api/login', ['name' => 'jeff', 'secret' => $secret2], ['X-Xe-Vault: 1'], 'application/json', 'd');
+        same([$pend, false], [$d['pending'] ?? null, $d['sent'] ?? null], 'the code waiting stands: nothing more is mailed');
+        [$status, $d] = $call('POST', '/api/login/second', ['pending' => $pend, 'code' => 'wrong'], ['X-Xe-Vault: 1'], 'application/json', 'd');
+        same(422, $status);
+        ok(str_contains($d['error'], '4 tries left') && empty($d['gone']), json_encode($d));
+        [$status, $d] = $call('POST', '/api/login/second', ['pending' => 'nonsense', 'code' => $code], ['X-Xe-Vault: 1'], 'application/json', 'd');
+        same([422, true], [$status, $d['gone'] ?? null], json_encode($d));
+        [$status, $d] = $call('POST', '/api/login/second', ['pending' => $pend, 'code' => $code], ['X-Xe-Vault: 1'], 'application/json', 'd');
+        same([200, 'jeff'], [$status, $d['name'] ?? null], json_encode($d));
+        ok($jars['d'] !== [], 'signed in: a cookie');
+        [$status] = $call('POST', '/api/head', null, ['X-Xe-Vault: 1'], 'application/json', 'd');
+        same(200, $status);
+        [$status, $d] = $call('POST', '/api/login/second', ['pending' => $pend, 'code' => $code], ['X-Xe-Vault: 1'], 'application/json', 'd');
+        same([422, true], [$status, $d['gone'] ?? null], 'used up');
+        [$status, $d] = $call('POST', '/api/account/second/off', ['secret' => bin2hex(random_bytes(32))]);
+        same(422, $status);
+        ok(str_contains($d['error'], 'isn\'t right'), $d['error']);
+        [$status, $d] = $call('POST', '/api/account/second/off', ['secret' => $secret2]);
+        same([200, true], [$status, array_key_exists('second', $d) && $d['second'] === null], json_encode($d));
+        [$status, $d] = $call('POST', '/api/login', ['name' => 'jeff', 'secret' => $secret2], ['X-Xe-Vault: 1'], 'application/json', 'd');
+        same([200, 'jeff'], [$status, $d['name'] ?? null], json_encode($d));
+        ok(!isset($d['second']), 'no second step now');
+        $jars['d'] = [];
         // Deleting one's own account: the password (its secret) once more; drive-only needs a drive; the admin's can't go this way.
         [$headT, , $secretT] = vault_for('a throwaway password');
         [$status, $d] = $call('POST', '/api/join', ['name' => 'tmp', 'code' => Accounts::Invite(), 'head' => $headT, 'secret' => $secretT], ['X-Xe-Vault: 1'], 'application/json', 'd');
@@ -705,6 +904,19 @@ test('the web routes on php -S: join, sign in, the vault behind the session, the
         ok(str_contains($hdr($d, 'Access-Control-Allow-Headers'), 'X-Xe-Vault-Token'), $hdr($d, 'Access-Control-Allow-Headers'));
         [$status, $d] = $call('POST', '/api/head', null, $desk);
         same(401, $status, 'jeff\'s cookie is in the jar, but it counts for nothing from another origin');
+        // The desktop's link step signs in with the name and password too, so the second step goes through it: the token comes after the code.
+        $ja = Accounts::ByName('jeff');
+        $ja['second'] = ['kind' => 'email', 'to' => Second::Seal('jeff@example.com'), 'since' => '2026-12-27T00:00:00Z'];
+        Accounts::Put($ja);
+        [$status, $d] = $call('POST', '/api/login', ['name' => 'jeff', 'secret' => $secret2], $desk);
+        same([200, 'email'], [$status, $d['second'] ?? null], json_encode($d));
+        ok(!isset($d['token']), 'no token before the code');
+        [$status, $d] = $call('POST', '/api/login/second', ['pending' => $d['pending'], 'code' => code_in(last_mail())], $desk);
+        same([200, 'jeff'], [$status, $d['name'] ?? null], json_encode($d));
+        ok(preg_match('~^[0-9a-f]{64}$~', $d['token'] ?? '') === 1, 'a token after the code: ' . json_encode($d));
+        [$status, $d] = $call('POST', '/api/logout', null, [...$desk, "X-Xe-Vault-Token: {$d['token']}"]);
+        same(200, $status);
+        Second::Off(Accounts::ByName('jeff'));
         [$status, $d] = $call('POST', '/api/device/challenge', ['pub' => $pub2], $desk);
         same(200, $status, json_encode($d));
         $sig2 = $sign2("xe-vault device v2\nlogin\n127.0.0.1:$port\n{$d['challenge']}");
@@ -723,6 +935,8 @@ test('the web routes on php -S: join, sign in, the vault behind the session, the
         same(401, $status);
         [$status, $d] = $call('POST', '/api/account/rename', ['name' => 'nope'], [...$desk, "X-Xe-Vault-Token: $token"]);
         same(403, $status, 'the account\'s settings are for the page on this site');
+        [$status, $d] = $call('POST', '/api/account/second/ask', ['to' => 'jeff@example.com'], [...$desk, "X-Xe-Vault-Token: $token"]);
+        same(403, $status, 'the second step is set up on the page');
         [$status, $d] = $call('POST', '/api/account/drive-only', ['on' => false], [...$desk, "X-Xe-Vault-Token: $token"]);
         same(403, $status);
         [$status, $d] = $call('POST', '/api/account/delete', ['secret' => $secret2], [...$desk, "X-Xe-Vault-Token: $token"]);
@@ -808,6 +1022,56 @@ test('the CLI: setup asks who the admin is (--admin, the password piped in with 
     [$code, $out] = $run(['drive-only', 'ann', 'maybe']);
     same(1, $code);
     ok(str_contains($out, 'on|off'), $out);
+    // Mail: none at setup; smtp asks the mailbox's password (stdin here); the password is kept but never shown; folder; a test mail; off.
+    [$code, $out] = $run(['mail']);
+    same(0, $code, $out);
+    ok(str_contains($out, 'sends no mail yet'), $out);
+    [$code, $out] = $run(['mail', 'smtp', '--host=smtp.example.com', '--user=v@example.com']);
+    same(1, $code);
+    ok(str_contains($out, 'needs --from'), $out);
+    [$code, $out] = $run(['mail', 'smtp', '--host=smtp.example.com', '--user=v@example.com', '--from=v@example.com']);
+    same(1, $code);
+    ok(str_contains($out, 'read from stdin'), $out);
+    [$code, $out] = $run(['mail', 'smtp', '--host=smtp.example.com', '--port=587', '--user=v@example.com', '--from=v@example.com', '--name=The vault'], "sekret\n");
+    same(0, $code, $out);
+    ok(str_contains($out, 'SMTP now: smtp.example.com:587 as v@example.com') && str_contains($out, 'mail-test'), $out);
+    $c = require "$tmp/cli/config.php";
+    same(['transport' => 'smtp', 'host' => 'smtp.example.com', 'port' => 587, 'user' => 'v@example.com', 'pass' => 'sekret', 'from' => 'v@example.com', 'name' => 'The vault'], $c['mail']);
+    same(0o600, fileperms("$tmp/cli/config.php") & 0o777);
+    [$code, $out] = $run(['mail']);
+    ok(str_contains($out, 'smtp.example.com:587') && !str_contains($out, 'sekret'), $out);
+    [$code, $out] = $run(['mail-test', 'nope']);
+    same(1, $code);
+    ok(str_contains($out, 'isn\'t one'), $out);
+    [$code, $out] = $run(['mail', 'folder', "--dir=$tmp/cli/outbox"]);
+    same(0, $code, $out);
+    ok(str_contains($out, 'sent nowhere'), $out);
+    [$code, $out] = $run(['mail-test', 'ann@example.com']);
+    same(0, $code, $out);
+    ok(str_contains($out, 'a file in'), $out);
+    $sent = glob("$tmp/cli/outbox/*.eml");
+    same(1, count($sent));
+    ok(str_contains((string)file_get_contents($sent[0]), 'test mail from xe-vault'), (string)file_get_contents($sent[0]));
+    [$code, $out] = $run(['second', 'ann', 'off']);
+    same(0, $code, $out);
+    ok(str_contains($out, 'no second step on'), $out);
+    [$code, $out] = $run(['second', 'ann', 'on']);
+    same(1, $code);
+    ok(str_contains($out, 'second <name> off'), $out);
+    [$code, $out] = $run(['second', 'nobody', 'off']);
+    same(1, $code);
+    ok(str_contains($out, 'no account called nobody'), $out);
+    [$code, $out] = $run(['mail', 'nonsense']);
+    same(1, $code);
+    ok(str_contains($out, 'smtp --host'), $out);
+    [$code, $out] = $run(['mail', 'off']);
+    same(0, $code, $out);
+    ok(str_contains($out, 'Mail is off'), $out);
+    $c = require "$tmp/cli/config.php";
+    ok(!isset($c['mail']));
+    [$code, $out] = $run(['mail-test', 'ann@example.com']);
+    same(1, $code);
+    ok(str_contains($out, 'can\'t send mail'), $out);
     // The account made at setup signs in with the page's formula (the real Argon2id costs: a moment).
     putenv("XEVAULT_WEB_CONFIG=$tmp/cli/config.php");
     Config::Reset();
@@ -837,7 +1101,7 @@ test('the CLI: setup asks who the admin is (--admin, the password piped in with 
     [$code, $out] = $run(['accounts'], '', "$tmp/cli2/config.php");
     ok(str_contains($out, 'No accounts yet'), $out);
     [$code, $out] = $run(['help']);
-    ok(str_contains($out, 'admin [<name>]') && str_contains($out, '--first-admin') && str_contains($out, 'drive-only'), $out);
+    ok(str_contains($out, 'admin [<name>]') && str_contains($out, '--first-admin') && str_contains($out, 'drive-only') && str_contains($out, 'mail-test') && str_contains($out, 'second <name> off'), $out);
 });
 
 if (!defined('XEVAULT_TESTS_CONTINUE'))

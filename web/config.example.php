@@ -25,4 +25,11 @@ return [
     'session_max' => 12,
     // Live, always true (HTTPS): the cookie is Secure and __Host-, and HSTS is sent. false only for php -S on your own computer.
     'https' => true,
+    // How this server sends mail: the codes of the optional second sign-in step (Settings on the page). Leave it out
+    // and nobody can turn that on. `php web/bin/xevault mail smtp|php|folder …` writes it (smtp asks the mailbox's
+    // password at the terminal). A mailbox's SMTP (Hostinger: a mailbox made on the domain in hPanel, smtp.hostinger.com,
+    // 465; TLS from the start on 465, STARTTLS on any other port):
+    'mail' => ['transport' => 'smtp', 'host' => 'smtp.hostinger.com', 'port' => 465, 'user' => 'vault@vault.example.com', 'pass' => '', 'from' => 'vault@vault.example.com', 'name' => 'xe-vault'],
+    // or the host's own mail(): ['transport' => 'php', 'from' => 'vault@vault.example.com', 'name' => 'xe-vault']
+    // or, on your own computer, files in a folder, sent nowhere: ['transport' => 'folder', 'dir' => '/tmp/xe-vault-mail']
 ];

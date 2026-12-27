@@ -56,13 +56,22 @@ sign in. It can't open a vault, and neither can anyone who copies its disk.
   link another drive, turn it off first. `php web/bin/xevault drive-only <name> off`, on the server, is the way back
   in for someone whose drives are all gone. Settings also signs the account out everywhere else, and deletes the
   account (its password once more; the admin's account is handed over first, on the server).
+- **Two steps to sign in**, if you want them: Settings can add a code mailed to you after the password, so the
+  password alone opens nothing from a browser. Type your address, a code comes, type it back, and the step is on;
+  from then on a name + password sign-in (the sign-in page, ☁ Account's link, the desktop's link) gets a six-digit
+  code, good for ten minutes and five tries, the same code until it's used or gone, and the mails for one account are
+  counted so a stolen password can't flood your inbox. Your drives open the account without it: a drive is already
+  something you have. Turning it off asks the password once more. The address is kept sealed under a key made from
+  the server's pepper, so a copied data folder shows no addresses; the code is kept as a keyed hash. Lost the
+  mailbox? A drive still opens the account; otherwise the admin, on the server: `php web/bin/xevault second <name>
+  off`. The server has to be able to send mail first ("Mail" below); until it is, Settings says so.
 - **Sessions**: a cookie the page can't read (`HttpOnly`, `Secure`, `SameSite=Strict`, `__Host-`), ended by locking,
   by 30 minutes without a request, by 12 hours whatever happens, and for every other device when the password changes.
   A session on its own opens nothing: the key is in the page, and only while it's open. The desktop app, syncing a
   drive with an account here from its own window (another origin, `http://127.0.0.1:<port>`), gets the session as a
   token in a header instead; for such a request the cookie counts for nothing, so no other site can act on it, and
-  the account's own settings (its password, its name, drive-only, deleting it, its other sessions) and the admin's
-  panel are refused: those are for this page.
+  the account's own settings (its password, its name, drive-only, the second step, deleting it, its other sessions)
+  and the admin's panel are refused: those are for this page.
 - **Guessing is slowed**: after five misses a name from one address waits a minute, then two, four… up to an hour;
   a name from anywhere after thirty (so a stranger who knows your name can't keep you out from elsewhere); an
   address after twenty. A drive's sign-in challenges are capped per address and in all, and last two minutes. The
@@ -134,6 +143,23 @@ puts the code back where it was. No password passes through it.
 4. **Updating**: push to `main`, then `php web/bin/deploy`. Nothing else: the data folder is untouched, and a
    browser picks up the new files at its next load (it asks about each one every time: a page from a new version
    never runs with a script kept from the old one).
+5. **Mail**, so that people can turn on the second sign-in step (optional; without it, Settings says the server
+   can't send mail yet). Make a mailbox on the domain in hPanel: Emails → the domain → **Create email account**
+   (`vault@vault.example.com`, a password of its own; Hostinger's "Configuration settings" page for it shows the
+   SMTP host, `smtp.hostinger.com`, and the port, 465). Then, in an SSH session on the server, with the PHP the
+   deploy uses (`php web/bin/deploy --setup` printed it; on Hostinger `/opt/alt/php83/usr/bin/php -d extension=sodium`):
+
+   ```bash
+   cd ~/xe-vault
+   php web/bin/xevault mail smtp --host=smtp.hostinger.com --port=465 --user=vault@vault.example.com --from=vault@vault.example.com --name="xe-vault"
+   php web/bin/xevault mail-test you@example.com
+   ```
+
+   The first asks the mailbox's password at the terminal and keeps it in `web/config.php` (readable by you alone);
+   the second sends a test mail: look in the inbox, and in spam. `php web/bin/xevault mail` says how mail goes,
+   `mail off` turns it off, `mail php --from=<address>` uses the host's own `mail()` instead (nothing to make, but
+   more often sorted as spam). Any host's mailbox works the same way: port 465 speaks TLS from the start, any other
+   port STARTTLS; the password never goes over a plain connection.
 
 **By hand** instead (the script does these same steps), in an SSH session on the server with the right PHP first on
 the path (`export PATH=/opt/alt/php83/usr/bin:$PATH`, and `PHP_INI_SCAN_DIR` or `-d extension=sodium` when that
@@ -152,9 +178,11 @@ open the vault without it); for a script that sets servers up, `--admin=<name>` 
 composer install --no-dev && composer build`.
 
 Other commands: `php web/bin/xevault admin [<name>]` (who the admin is; with a name, that account is the admin
-now), `accounts` (every account, with what it holds) and `remove <name> --yes`. Back up the data folder: it holds
-every vault, encrypted, the `account.json` files, who the admin is and the drives that open each account (a public
-key and a sealed key each); with `web/config.php` (the pepper) it's everything the server has.
+now), `accounts` (every account, with what it holds, and whether it's drive-only or has the second step on),
+`remove <name> --yes`, `drive-only <name> off` and `second <name> off` (the ways back in for someone whose drives, or
+whose mailbox, are gone). Back up the data folder: it holds every vault, encrypted, the `account.json` files, who the
+admin is and the drives that open each account (a public key and a sealed key each); with `web/config.php` (the
+pepper, the mail settings) it's everything the server has.
 
 **Syncing a drive with an account** needs nothing on the server: the desktop app's "Sync with the web" takes the
 server's address (`https://vault.example.com`), signs in with the drive and makes or links the account the first
@@ -164,6 +192,7 @@ time. For a server on your own computer the address is `http://127.0.0.1:8200`; 
 
 ```bash
 php web/bin/xevault setup --data=/tmp/xe-vault-data --http --signup=open --first-admin   # --http: no HTTPS on php -S (never live)
+php web/bin/xevault mail folder --dir=/tmp/xe-vault-mail                                  # optional: the second step's codes as files there
 php -S 127.0.0.1:8200 web/public/index.php
 ```
 
@@ -192,6 +221,7 @@ delete the folder and Serve again (it's test data), or name your account in a te
 | `web/src/Admin.php` | Who the admin is (`<data>/admin`): set at setup, by name, or the first account made when the config says so. |
 | `web/src/Devices.php` | The drives that open accounts (`<data>/devices`: a public key, the account's key sealed for the drive) and the one-time challenges they sign. |
 | `web/src/Sessions.php`, `Limits.php` | The cookie (or the token, for the desktop app) and its files; the counters that slow guessing. |
+| `web/src/Second.php`, `Mail.php` | The second sign-in step (the pending codes under `<data>/pending`, the sealed address in account.json) and the mail it goes by (SMTP, PHP's `mail()`, or a folder for tests). |
 | `web/src/Config.php`, `web/config.example.php` | The server's settings (`web/config.php` is never committed). |
 | `web/bin/xevault` | The admin's commands. |
 | `web/autoload.php` | Composer's autoloader plus the web's classes, for a checkout whose vendor/ was dumped before web/src existed. |

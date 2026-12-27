@@ -31,6 +31,9 @@ final class Config
             throw new \RuntimeException('web/config.php: signup is open, invite or off.');
         if (!is_bool($c['first_admin']))
             throw new \RuntimeException('web/config.php: first_admin is true or false.');
+        // How this server sends mail (the second sign-in step's codes): one of Mail's transports, or nothing.
+        if (array_key_exists('mail', $c) && ($c['mail'] = Mail::Check($c['mail'])) === null)
+            unset($c['mail']);
         $data = rtrim($c['data'], '/');
         if (!is_dir($data) || !is_writable($data))
         {

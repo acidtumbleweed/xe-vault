@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as f from '../../public/js/format.js';
-import { signIn, onlineVault, TAMPERED, NOT_THE_DRIVES } from '../../public/js/signin.js';
+import { signIn, secondStep, forgetSecond, gone, onlineVault, TAMPERED, NOT_THE_DRIVES } from '../../public/js/signin.js';
 
 await f.ready;
 // The floor is what signIn insists on, so the vault here is made at the floor (a moment; the tests' usual cheap costs would be refused).
@@ -20,12 +20,25 @@ function server(over = {}) {
   const b = {
     log,
     kdf: async (name) => { log.push(`kdf ${name}`); return over.kdf ?? { salt: head.kdf.salt, ops: head.kdf.ops, mem: head.kdf.mem }; },
-    login: async (name, s) => { log.push(`login ${name}`); if (name !== 'dana' || s !== secret) throw new Error('That name or password isn\'t right.'); return { name: 'dana', admin: false }; },
+    login: async (name, s) => {
+      log.push(`login ${name}`);
+      if (name !== 'dana' || s !== secret) throw new Error('That name or password isn\'t right.');
+      return over.second ? { second: 'email', pending: 'p-1', hint: 'd***@example.com', sent: true } : { name: 'dana', admin: false };
+    },
+    /** The second step: the code 123456, three misses allowed here, then gone (as the server answers: {error, gone: true}). */
+    loginSecond: async (pending, code) => {
+      log.push(`second ${pending} ${code}`);
+      if (pending !== 'p-1' || b.misses >= 3) throw Object.assign(new Error('That code ran out, or was missed too often: sign in again for a new one.'), { data: { gone: true } });
+      if (code !== '123456') { b.misses++; throw new Error(`That code isn't right (${3 - b.misses} tries left).`); }
+      return { name: 'dana', admin: false };
+    },
+    misses: 0,
     head: async () => { log.push('head'); return 'head' in over ? over.head : head; },
     logout: async () => { log.push('logout'); },
   };
   return b;
 }
+const zeroed = (bytes) => bytes.every((x) => x === 0);
 
 test('the good path: the kdf answer, the stretch, the login, the head; the stretched password opens the vault', async () => {
   const b = server();
@@ -75,4 +88,43 @@ test('an account made for a drive gets a password of its own online: the drive\'
   assert.ok(f.opensVault(head, PW));
   assert.ok(!f.opensVault(head, 'a different one for the web'));
   assert.ok(!f.opensVault(head, ''));
+});
+
+test('an account with a second step: signIn stops after the password with the pending step (the stretched password waiting); the code finishes it, with the head check', async () => {
+  const b = server({ second: true });
+  const r = await signIn(b, 'dana', PW);
+  assert.equal(r.who, undefined);
+  assert.deepEqual([r.second.kind, r.second.pending, r.second.hint, r.second.sent], ['email', 'p-1', 'd***@example.com', true]);
+  assert.ok(!zeroed(r.second.pw), 'the stretched password waits for the code');
+  assert.deepEqual(b.log, ['kdf dana', 'login dana'], 'no head asked for: nobody is signed in');
+  // A wrong code with tries left: the server's words, the stretched password kept.
+  await assert.rejects(secondStep(b, r.second, '000000'), /2 tries left/);
+  assert.ok(!zeroed(r.second.pw) && !r.second.over);
+  const done = await secondStep(b, r.second, '123456');
+  assert.deepEqual(done.who, { name: 'dana', admin: false });
+  assert.deepEqual(f.openVaultWith(done.head, done.pw), key);
+  assert.deepEqual(b.log.slice(2), ['second p-1 000000', 'second p-1 123456', 'head']);
+  f.sodium.memzero(done.pw);
+});
+
+test('the pending step over (gone): the stretched password is zeroed and the sign-in starts over; the head check holds after the code too; giving up zeroes it as well', async () => {
+  const b = server({ second: true });
+  b.misses = 3;
+  const r = await signIn(b, 'dana', PW);
+  let caught = null;
+  try { await secondStep(b, r.second, '123456'); } catch (e) { caught = e; }
+  assert.ok(gone(caught), caught?.message);
+  assert.ok(zeroed(r.second.pw) && r.second.over, 'zeroed, over');
+  // The server hands over another head after the code: ended, nothing opened, the password zeroed.
+  const other = server({ second: true, head: f.newVault(PW).head });
+  const r2 = await signIn(other, 'dana', PW);
+  await assert.rejects(secondStep(other, r2.second, '123456'), new RegExp(TAMPERED.slice(0, 40)));
+  assert.ok(zeroed(r2.second.pw) && r2.second.over);
+  assert.deepEqual(other.log.slice(-2), ['head', 'logout']);
+  // Back, or the dialog closed.
+  const r3 = await signIn(server({ second: true }), 'dana', PW);
+  forgetSecond(r3.second);
+  assert.ok(zeroed(r3.second.pw) && r3.second.over);
+  forgetSecond(r3.second);
+  forgetSecond(null);
 });
