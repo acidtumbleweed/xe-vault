@@ -23,8 +23,8 @@ export function deviceOf(key) {
   };
 }
 
-/** What a device signs to prove it's at the keyboard: the server's one-time challenge, under its host. */
-export const challengeText = (host, challenge) => `xe-vault device login v1\n${host}\n${challenge}`;
+/** What a device signs to prove it's at the keyboard: the server's one-time challenge, under its host, for one action (login, join or link): a signature answers one question on one server once. */
+export const challengeText = (host, challenge, action = 'login') => `xe-vault device v2\n${action}\n${host}\n${challenge}`;
 
 /** The account's vault key sealed so that only this drive's key opens it: {nonce, box} (hex), for the server to keep. */
 export function sealKey(accountKey, driveKey) {

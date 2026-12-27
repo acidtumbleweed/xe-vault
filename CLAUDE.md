@@ -39,9 +39,19 @@ no npm (Node is needed only to run the JS tests).
   password change; **token mode** for the desktop app's window, another origin: a request with the header
   `X-Xe-Vault-Token`, or whose Origin is `http://127.0.0.1|localhost[:port]`, ignores the cookie (`Sessions::$tokenOnly`),
   gets `{token}` from a sign-in instead of a cookie, CORS for that origin (and an OPTIONS preflight), and 403 for
-  `/api/head/put`, `/api/account/rename` and `/api/admin*`; any other origin is refused as before), `Limits.php` (five free misses, then 1, 2, 4… 60 minutes, per name and per address; `Wait` →
-  429), `Config.php` (web/config.php, never committed; `XEVAULT_WEB_CONFIG` for tests; the data folder must be
-  outside the web root). The page's files are served with `Cache-Control: private, no-cache` + an ETag (a 304 when
+  `/api/head/put`, `/api/account/*`, `/api/sessions/end-others` and `/api/admin*`; any other origin is refused as
+  before; a session records the drive (`device`) that opened it, and `Sessions::EndDevice` ends those when the drive
+  is removed; `EndAll($id, true)` is "Sign out everywhere else"), `Limits.php` (free misses, then 1, 2, 4… 60
+  minutes: `/api/login` counts `name:<n>@<ip>` (5), `name:<n>` (30: a crowd on one account, without letting a
+  stranger lock a name from elsewhere) and `ip:<ip>` (20); `Limits::Sweep` drops the files of stale counts every
+  ten minutes, on a failure; `Wait` → 429), `Config.php` (web/config.php, never committed; `XEVAULT_WEB_CONFIG` for
+  tests; the data folder must be outside the web root; the message for a missing data folder names no path (the path
+  is logged): it's echoed in a 503 to whoever asks). Account settings on the web page (Settings, web.js):
+  `/api/account/drive-only` (`Accounts::SetDriveOnly`: `driveOnly` in account.json; needs a linked drive; the last
+  drive can't be removed while it's on; `/api/login` with the right secret then answers 403 `Accounts::DRIVE_ONLY`,
+  a wrong one what it always says; `xevault drive-only <name> off` is the way back), `/api/account/delete` (the
+  sign-in secret once more, counted like a sign-in; not the admin's), `/api/sessions/end-others` → {ended}.
+  `X-Powered-By` is removed. The item body of `/api/items/put` (up to 28 MB) is read only after the session check. The page's files are served with `Cache-Control: private, no-cache` + an ETag (a 304 when
   unchanged), never a max-age: the HTML is never cached, so a cached script from before a pull ran against a new page
   once and died on the first element it missed. The front controller, the CLI and tests/web.php load `web/autoload.php`: Composer's
   autoloader, and a fallback for `XeVault\Web\` when vendor/ was dumped before web/src existed (a pull without
@@ -124,14 +134,20 @@ no npm (Node is needed only to run the JS tests).
 - **A drive as the way in, and sync** (`device.js`, `sync.js`, `web/src/Devices.php`): `deviceOf(key)` is the drive's
   identity for a server, a signing key pair from `generichash('xe-vault device v1', vaultKey)` (so a copy of the
   drive is the same device, and nothing is written to the drive or stored on the phone); it signs
-  `challengeText(host, challenge)` (one-time, per public key, two minutes, consumed on the first try, capped at
-  `MAX_WAITING` waiting so the folder can't be flooded), and PHP verifies with `sodium_crypto_sign_verify_detached`
-  (tests/js/device.test.mjs has PHP verify a JS signature). The server keeps per drive `{pub, account, box, nonce,
+  `challengeText(host, challenge, action)` = "xe-vault device v2\n<action>\n<host>\n<challenge>", the action login,
+  join or link, so a signature answers one question on one server once (the challenge is one-time, per public key,
+  two minutes, consumed on the first try; waiting challenges are capped per address, `Devices::$maxWaitingEach`, and
+  in all, `$maxWaiting`, statics so tests can lower them), and PHP verifies with `sodium_crypto_sign_verify_detached`
+  (`Devices::Verify($pub, $sig, $host, $action)`; the v1 text "xe-vault device login v1\n<host>\n<challenge>" is still
+  accepted for the 0.4.0 desktop app and goes once that's behind us; tests/js/device.test.mjs has PHP verify a JS
+  signature). The server keeps per drive `{pub, account, box, nonce,
   name, added, seen}`: the account's vault key sealed by `sealKey(accountKey, driveKey)` (a secretbox under
   `generichash('xe-vault device box v1', driveKey)`), opened on the page by `openKey`. Routes: `/api/device/challenge`,
   `/api/device/login` ({name, admin, box, nonce}, or `{unknown: true}`, a 200, when the drive opens nothing yet),
-  `/api/device/join` (an account for the drive: `Accounts::Join` with the drive's own head and sign-in secret, so
-  name + drive password also sign in; named `drive-<10 hex>` unless named; the sign-up rule and invites hold;
+  `/api/device/join` (an account for the drive: `Accounts::Join` with the drive's head rewrapped under an **online
+  password** the person chooses then (`signin.js onlineVault`: `format.js opensVault` refuses the drive's own
+  password, `rewrap` keeps the key and the id), so name + online password sign in without the drive and neither
+  password gives away the other; named `drive-<10 hex>` unless named; the sign-up rule and invites hold;
   `Admin::Claim` too), and, signed in, `/api/devices` (list), `/api/devices/add` (link: signature + sealed key; one
   drive opens one account), `/api/devices/remove`, `/api/account/rename` (`Accounts::Rename`: the names index moves,
   the id stays). On the web page (web.js) **the drive comes first and the account is optional**: "💾 Open the vault on
@@ -146,7 +162,13 @@ no npm (Node is needed only to run the JS tests).
   `lookAt(handle)` on each remembered place with no prompt (`queryPermission`: 'ready' → the vaults found as
   "💾 <drive> · n items" buttons, 'ask' → one tap and `requestPermission` first, 'gone' → not plugged in) and
   nothing pops up until "Find the drive…" is pressed (`showDirectoryPicker`, else the hidden `webkitdirectory` input;
-  never clicked by the page itself, not even on the toggle or an empty submit). The sync dialog shares `drawKnown`
+  never clicked by the page itself, not even on the toggle or an empty submit); the empty state names the folder
+  drives appear in for this OS (`whereDrivesAppear()`: /media/<name> on Linux, /Volumes on a Mac, the drive itself
+  on Windows and Android), since a browser can't list drives but can look under a remembered folder for ever after.
+  The Settings dialog, on an account: the drives, the drive-only box `[data-only-drives]` (not `data-drive-only`, which is the desktop-side marker), "Sign out everywhere
+  else" `[data-end-others]`, the delete form `[data-delete-form]` (the password, stretched with the account's head,
+  makes the secret), and the password form's `[data-password-drives]` line saying the linked drives keep opening the
+  account whatever the password is. The sync dialog shares `drawKnown`
   and `pickedFolder`) and the drive's password (`openDrive`), and opens the
   window read-only: `ui.opened` with `place.readonly`, which app.js honours everywhere a write starts (`canWrite()`:
   no add buttons, dialogs show without Save/Delete, drops and picks refused with `READ_ONLY`, `[data-writable]`
@@ -157,10 +179,14 @@ no npm (Node is needed only to run the JS tests).
   = backend`, `store.enter('web', key)`, `open(who, …)`; the drive's key, head, files and name stay in `drive`
   (its own copy: `store.enter` zeroes the last key) until lock, for "Sync from the drive" (the items at hand, the
   drive's own vault.json dropped so no password is asked; another drive's needs vault.json + password) and for
-  Settings' "the one you opened here". A name + password sign-in works as before (`signedIn` says whether lock must
-  log out). In the desktop app (vault.js): "Sync with the web" (`webBackend(url)` from backend-web.js, a
-  `client(base)` from http.js whose 401 doesn't lock this page; `serverOf` allows https, or http on 127.0.0.1 only;
-  the first time make (the drive's password typed once more for the account's sign-in secret) or link; `sync()` with
+  Settings' "the one you opened here". A name + password sign-in, wherever it happens (the sign-in card, ☁ Account's
+  link, the desktop's link), is `signin.js signIn(backend, name, password)`: the server's kdf answer checked with
+  `format.js checkKdf` (the shape, and a floor of `KDF_FLOOR` = libsodium's interactive ops 2 / mem 64 MiB: a server
+  that answered less would get a sign-in secret cheap to guess the password from, offline) before the stretch, then
+  login, then the head compared with the answer (`sameKdf`; a mismatch = the server lied: logout and `TAMPERED`);
+  `signedIn` says whether lock must log out. In the desktop app (vault.js): "Sync with the web" (`webBackend(url)`
+  from backend-web.js, a `client(base)` from http.js whose 401 doesn't lock this page; `serverOf` allows https, or
+  http on 127.0.0.1 only; the first time make (an online password, twice, `onlineVault`) or link (`signIn`); `sync()` with
   both sides writable; `sync.url` saved in the document first; the desktop CSP's connect-src allows `https:` and
   local http). `sync(a, b, progress)`: reads both documents (a file line whose item is missing stays out), `merge`,
   carries files across (as they are when the keys are one, else unsealed and sealed again), deletes the planned
@@ -189,7 +215,8 @@ no npm (Node is needed only to run the JS tests).
   replaced by `sh -c` (`$GLOBALS['deployLocalShell']`) and Composer offline on a copied vendor/; the tests freeze
   `Clock::$now` at 2026-12-20, but a test that talks to a php -S server runs on the real clock (the server does:
   an invite made on the frozen day ran out there a week later and the routes test failed by the calendar))
-  then `node --test tests/js/*.test.mjs` (format, document and its merge, device, sync (in-memory backends with
+  then `node --test tests/js/*.test.mjs` (format, signin (a fake server: the kdf floor, the head check, the online
+  password), document and its merge, device, sync (in-memory backends with
   409s, both ways with different keys and one way from picked Files: it caught a reseal that zeroed a file's bytes
   before sealing), and compat: PHP's Vault and the JS open each other's
   vaults and items, Argon2id at its cheapest; compat and device's PHP half skip with a note when php is missing). Browser checks: README
@@ -201,7 +228,9 @@ no npm (Node is needed only to run the JS tests).
   desktop page on `php -S -t public public/index.php` with fake drives and the web page together, "Sync with the
   web" making an account for the drive, the phone opening the drive read-only with `setInputFiles` of the
   `webkitdirectory` input (a folder path), the read-only window, ☁ Account opening the account, both sides edited,
-  the merge, "Sync from the drive", an account made for a second drive from the phone, removed, linked again, and a
+  the merge, "Sync from the drive", an account made for a second drive from the phone (with an online password; the
+  drive's own refused), drive-only on and off, "Sign out everywhere else", the account deleted, removed, linked
+  again, and a
   the scan through handles (OPFS folders stand in for the picker's: the root as "the folder drives appear in" with
   two sticks under it, and a stick itself, both remembered with `rememberDrive` from the page; the rows, a tap, the
   sync dialog's copy of the scan, forgetting).
@@ -214,5 +243,7 @@ no npm (Node is needed only to run the JS tests).
   still), a PWA
   manifest, a sync that runs by itself (every sync is a click), writing the drive from a browser (a `readwrite`
   handle where the File System Access API exists would let the web page be a full client of the drive, and sync
-  it both ways without the desktop app), and a second factor for sign-in. Keep the core
+  it both ways without the desktop app), key rotation (a new vault key, every item and every drive's box resealed:
+  the real revocation of a lost drive; today a lost drive is removed in Settings and the password changed), and
+  dropping the v1 signature text once no 0.4.0 desktop app syncs. Keep the core
   (format, document, store, sync) free of anything that is a drive's or a server's.

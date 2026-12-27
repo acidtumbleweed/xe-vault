@@ -36,8 +36,9 @@
                 <div class="first-fields" data-sync-web-make>
                     <label class="field">A name for the account (or leave it: one is made up) <input name="account" maxlength="40" autocapitalize="none" spellcheck="false"></label>
                     <label class="field" data-sync-web-code-field hidden>Invite code <input name="code" maxlength="64" autocapitalize="none" spellcheck="false"></label>
-                    <label class="field">This drive's password, once more <input type="password" name="drivepw" spellcheck="false" autocomplete="off"></label>
-                    <p class="small muted">The account's vault is this drive's: the same key, so the account's name and this password sign in to it on the web too (that's why it's asked for here).</p>
+                    <label class="field">A password for the account online <input type="password" name="onlinepw" spellcheck="false" autocomplete="off"></label>
+                    <label class="field">The same again <input type="password" name="onlinepw2" spellcheck="false" autocomplete="off"></label>
+                    <p class="small muted">Not this drive's password: if someone learns one, the other still stands. The drive signs in there on its own; the online password is for signing in without it, from any browser. The account's vault is this drive's, with the same key.</p>
                 </div>
                 <div class="first-fields" data-sync-web-link hidden>
                     <label class="field">The account's name <input name="name" maxlength="40" autocapitalize="none" spellcheck="false"></label>

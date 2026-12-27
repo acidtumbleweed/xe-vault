@@ -26,13 +26,13 @@ final class Sessions
         return Config::Get()['https'] ? '__Host-xv' : 'xv';
     }
 
-    /** A new session for an account: the token, which goes out in the cookie too (unless $tokenOnly). Old sessions past their time are swept. */
-    public static function Start(string $accountId): string
+    /** A new session for an account: the token, which goes out in the cookie too (unless $tokenOnly). $device: the drive (its public key) that signed in, if one did. Old sessions past their time are swept. */
+    public static function Start(string $accountId, string $device = ''): string
     {
         self::Sweep();
         $token = bin2hex(random_bytes(32));
         $now = Clock::Now();
-        self::Write(self::File($token), json_encode(['account' => $accountId, 'created' => $now, 'seen' => $now]));
+        self::Write(self::File($token), json_encode(['account' => $accountId, 'created' => $now, 'seen' => $now] + ($device !== '' ? ['device' => $device] : [])));
         if (!self::$tokenOnly)
             self::SetCookie($token, 0);
         self::$current = ['account' => $accountId, 'created' => $now, 'seen' => $now, 'token' => $token, 'header' => self::$tokenOnly];
@@ -87,16 +87,35 @@ final class Sessions
         return [self::$tokenOnly ? '' : (string)($_COOKIE[self::Cookie()] ?? ''), false];
     }
 
-    /** Every session of an account ends, except this one when $keepThis. */
-    public static function EndAll(string $accountId, bool $keepThis = false): void
+    /** Every session of an account ends, except this one when $keepThis: how many ended. */
+    public static function EndAll(string $accountId, bool $keepThis = false): int
     {
         $mine = $keepThis ? self::File(self::$current['token'] ?? '') : '';
+        $n = 0;
         foreach (glob(Config::Dir('sessions') . '/*.json') ?: [] as $f)
         {
             $s = json_decode((string)@file_get_contents($f), true);
-            if (is_array($s) && ($s['account'] ?? '') === $accountId && $f !== $mine)
-                @unlink($f);
+            if (is_array($s) && ($s['account'] ?? '') === $accountId && $f !== $mine && @unlink($f))
+                $n++;
         }
+        return $n;
+    }
+
+    /**
+     * The sessions a drive opened on an account end (the drive was removed from it): how many. Not this one: whoever
+     * is removing the drive from their own session is at the keyboard, and keeps it.
+     */
+    public static function EndDevice(string $accountId, string $device): int
+    {
+        $mine = self::File(self::$current['token'] ?? '');
+        $n = 0;
+        foreach (glob(Config::Dir('sessions') . '/*.json') ?: [] as $f)
+        {
+            $s = json_decode((string)@file_get_contents($f), true);
+            if (is_array($s) && ($s['account'] ?? '') === $accountId && ($s['device'] ?? '') === $device && $f !== $mine && @unlink($f))
+                $n++;
+        }
+        return $n;
     }
 
     private static function Alive(array $s): bool

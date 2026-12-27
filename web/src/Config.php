@@ -33,7 +33,11 @@ final class Config
             throw new \RuntimeException('web/config.php: first_admin is true or false.');
         $data = rtrim($c['data'], '/');
         if (!is_dir($data) || !is_writable($data))
-            throw new \RuntimeException("The data folder $data isn't there or can't be written.");
+        {
+            // The sentence goes to whoever asked the page (a 503), so the path stays in the log.
+            error_log("xe-vault: the data folder $data isn't there or can't be written.");
+            throw new \RuntimeException('The data folder (`data` in web/config.php) isn\'t there or can\'t be written.');
+        }
         // Under a web server only: in the CLI (xevault invite, in the project folder) there's no web root, and realpath('') would be the folder we're in.
         $doc = (string)($_SERVER['DOCUMENT_ROOT'] ?? '');
         $root = $doc === '' ? '' : (realpath($doc) ?: '');

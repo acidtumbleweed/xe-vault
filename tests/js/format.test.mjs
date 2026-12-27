@@ -43,6 +43,22 @@ test('the stretched password opens the key without stretching again, and makes a
   assert.notEqual(secret, f.hex.of(key), 'not the key');
 });
 
+test('a server\'s kdf answer: the shape and the floor checked before the password is stretched; the head must say the same', () => {
+  const good = { salt: '00'.repeat(16), ops: 3, mem: 128 * 1024 * 1024 };
+  assert.deepEqual(f.checkKdf(good), good);
+  assert.deepEqual(f.checkKdf({ ...good, ops: '3', mem: String(good.mem) }), good, 'numbers as strings are numbers');
+  assert.deepEqual(f.KDF_FLOOR, { ops: 2, mem: 64 * 1024 * 1024 });
+  assert.deepEqual(f.checkKdf({ ...good, ...f.KDF_FLOOR }), { ...good, ...f.KDF_FLOOR }, 'the floor itself passes');
+  for (const bad of [{ ...good, ops: 1 }, { ...good, mem: 8192 }, { ...good, mem: 64 * 1024 * 1024 - 1 }]) assert.throws(() => f.checkKdf(bad), /stretched less than any xe-vault ever does/, JSON.stringify(bad));
+  for (const bad of [null, 'x', {}, { ...good, salt: 'zz' }, { ...good, salt: '00'.repeat(15) }, { ...good, ops: 2.5 }, { ...good, mem: 'lots' }]) assert.throws(() => f.checkKdf(bad), /isn't one/, JSON.stringify(bad));
+  const head = { kdf: { alg: 'argon2id13', ops: 3, mem: 128 * 1024 * 1024, salt: '00'.repeat(16) } };
+  assert.ok(f.sameKdf(good, head));
+  assert.ok(!f.sameKdf({ ...good, ops: 2 }, head), 'other costs');
+  assert.ok(!f.sameKdf({ ...good, salt: '11'.repeat(16) }, head), 'another salt');
+  assert.ok(!f.sameKdf(good, null));
+  assert.ok(!f.sameKdf(good, {}));
+});
+
 test('a new password keeps the key, the id and the date', () => {
   const { head, key } = f.newVault(PW);
   clock.now = () => new Date('2026-12-21T10:00:00Z');

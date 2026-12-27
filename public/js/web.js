@@ -18,6 +18,7 @@ import { filesBackend, ours, canHandle, vaultsUnder, filesOfVault, lookAt, remem
 import * as fmt from './format.js';
 import * as dev from './device.js';
 import { sync, said, backendSide } from './sync.js';
+import { signIn, onlineVault } from './signin.js';
 import { ui, state, qs, qsa, h, toast, when, plural } from './app.js';
 import { wireServer } from './admin.js';
 
@@ -140,11 +141,8 @@ form.addEventListener('submit', async (e) => {
       who = await backend.join(name, code === '' ? null : code, v.head, fmt.loginSecret(pw));
       r = await store.enter('web', v.key);
     } else {
-      const k = await backend.kdf(name);
-      pw = fmt.stretch(password, fmt.hex.to(k.salt), Number(k.ops), Number(k.mem));
-      who = await backend.login(name, fmt.loginSecret(pw));
-      const head = await backend.head();
-      if (!head) throw new Error('Your account has no vault yet: ask for a new invite.');
+      let head;
+      ({ who, head, pw } = await signIn(backend, name, password));
       r = await store.enter('web', fmt.openVaultWith(head, pw));
     }
     const created = creating;
@@ -189,10 +187,23 @@ function take(files, into, whole = false) {
   }
   return name;
 }
+/**
+ * Where the drives appear on this computer: the one folder to pick so that this browser lists every drive plugged in
+ * from then on (a browser can't look at the drives by itself; a remembered folder it can look under, so a drive that
+ * appears there later is found with no picking). Windows has no such folder: each drive is a root of its own.
+ */
+function whereDrivesAppear() {
+  const p = String(navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
+  if (/android/i.test(navigator.userAgent) || p.startsWith('android')) return 'On Android, pick the drive itself.';
+  if (p.startsWith('linux')) return 'On Linux the folder your drives appear in is /media/<your name> (Fedora: /run/media/<your name>): in the chooser, Other Locations → Computer → media → your name. Pick it once and every drive you plug in from then on is listed here.';
+  if (p.startsWith('mac')) return 'On a Mac that folder is /Volumes: in the chooser press ⇧⌘G and type /Volumes. Pick it once and every drive you plug in from then on is listed here.';
+  if (p.startsWith('win')) return 'On Windows there\'s no folder above the drives: pick the drive itself (its letter), once for each.';
+  return '';
+}
 /** What was picked, in words: the drive's name, whether vault.json is there, how many items. */
 function pickedWords(map, opened = false, name = null) {
   const items = [...map.keys()].filter((n) => /\.xev$/i.test(n));
-  if (!map.size && !opened) return canHandle ? 'Nothing picked yet. A browser can\'t look at your drives until you point at them once: Find the drive, and pick the drive itself or the folder your drives appear in. This browser remembers the place, lists the vaults it finds there from then on, and nothing pops up.'
+  if (!map.size && !opened) return canHandle ? `Nothing picked yet. A browser can't look at your drives until you point at them once: Find the drive, and pick the drive itself or the folder your drives appear in. This browser remembers the place, lists the vaults it finds there from then on, and nothing pops up. ${whereDrivesAppear()}`.trim()
     : 'Nothing picked yet. Pick the drive itself (or its xe-vault folder): the page finds the vault on it. If your browser\'s picker shows files only, pick vault.json, then the files in com.acidtumbleweed.xevault.';
   const parts = [];
   if (map.has('vault.json')) parts.push(name ? `${name}: vault.json` : 'vault.json');
@@ -422,9 +433,9 @@ function forgetFirst() {
   first.device.forget();
   first = null;
 }
-/** The drive's answer to a fresh challenge from this server. */
-async function signed(device) {
-  return device.sign(dev.challengeText(host(), await backend.device.challenge(device.pub)));
+/** The drive's answer to a fresh challenge from this server, for one action (login, join or link). */
+async function signed(device, action) {
+  return device.sign(dev.challengeText(host(), await backend.device.challenge(device.pub), action));
 }
 /** The account is open: what's on the drive synced in, then the window on the account (writable); the drive stays known for "Sync from the drive". */
 async function openAccount(who, key, created = false) {
@@ -446,16 +457,19 @@ cloudForm.addEventListener('submit', async (e) => {
   cloudErr.textContent = '';
   const mode = first ? (qs('input[name=first]:checked', cloudForm)?.value === 'link' || signup === 'off' ? 'link' : 'make') : 'login';
   if (mode === 'make' && signup === 'invite' && cloudForm.code.value.trim() === '') { cloudErr.textContent = 'Type the invite code you were given.'; cloudForm.code.focus(); return; }
+  if (mode === 'make' && cloudForm.onlinepw.value === '') { cloudErr.textContent = 'Choose a password for the account online.'; cloudForm.onlinepw.focus(); return; }
+  if (mode === 'make' && [...cloudForm.onlinepw.value].length < fmt.MIN_PASSWORD) { cloudErr.textContent = `Use at least ${fmt.MIN_PASSWORD} characters (a few words is good).`; cloudForm.onlinepw.focus(); return; }
+  if (mode === 'make' && cloudForm.onlinepw.value !== cloudForm.onlinepw2.value) { cloudErr.textContent = 'The two passwords aren\'t the same.'; cloudForm.onlinepw2.focus(); return; }
   if (mode === 'link' && cloudForm.name.value.trim() === '') { cloudErr.textContent = 'Type your account\'s name.'; cloudForm.name.focus(); return; }
   if (mode === 'link' && cloudForm.webpw.value === '') { cloudErr.textContent = 'Type the account\'s password.'; cloudForm.webpw.focus(); return; }
-  ui.busy(cloudForm, true, mode === 'login' ? 'Asking the server about this drive…' : mode === 'make' ? 'Making the account…' : 'Signing in… a strong password takes a moment.');
+  ui.busy(cloudForm, true, mode === 'login' ? 'Asking the server about this drive…' : mode === 'make' ? 'Making the account… a strong password takes a moment.' : 'Signing in… a strong password takes a moment.');
   let pw = null;
   try {
     await fmt.ready;
     if (mode === 'login') {
       const device = dev.deviceOf(drive.key);
       let who;
-      try { who = await backend.device.login(device.pub, await signed(device)); } catch (e2) { device.forget(); throw e2; }
+      try { who = await backend.device.login(device.pub, await signed(device, 'login')); } catch (e2) { device.forget(); throw e2; }
       if (who.unknown) {
         first = { device };
         ui.busy(cloudForm, false);
@@ -467,23 +481,24 @@ cloudForm.addEventListener('submit', async (e) => {
       await openAccount(who, dev.openKey(who, drive.key));
     } else if (mode === 'make') {
       const { device } = first;
+      // The account's vault is the drive's, under the online password (a stretch or two: a moment).
+      await tick();
+      const online = onlineVault(drive.head, drive.key, cloudForm.onlinepw.value);
+      pw = online.pw;
       const sealed = dev.sealKey(drive.key, drive.key);
-      const who = await backend.device.join({ pub: device.pub, sig: await signed(device), name: cloudForm.account.value.trim(), code: signup === 'invite' ? cloudForm.code.value.trim() : '',
-        head: drive.head, secret: drive.secret, box: sealed.box, nonce: sealed.nonce, device: '' });
+      const who = await backend.device.join({ pub: device.pub, sig: await signed(device, 'join'), name: cloudForm.account.value.trim(), code: signup === 'invite' ? cloudForm.code.value.trim() : '',
+        head: online.head, secret: fmt.loginSecret(pw), box: sealed.box, nonce: sealed.nonce, device: '' });
       forgetFirst();
       await openAccount(who, new Uint8Array(drive.key), true);
     } else {
       const { device } = first;
-      const name = cloudForm.name.value.trim();
-      const k = await backend.kdf(name);
       await tick();
-      pw = fmt.stretch(cloudForm.webpw.value, fmt.hex.to(k.salt), Number(k.ops), Number(k.mem));
-      const who = await backend.login(name, fmt.loginSecret(pw));
-      const head = await backend.head();
-      if (!head) throw new Error('That account has no vault yet.');
+      let who;
+      let head;
+      ({ who, head, pw } = await signIn(backend, cloudForm.name.value.trim(), cloudForm.webpw.value));
       const key = fmt.openVaultWith(head, pw);
       const sealed = dev.sealKey(key, drive.key);
-      try { await backend.devices.add({ pub: device.pub, sig: await signed(device), box: sealed.box, nonce: sealed.nonce, device: '' }); } catch (e2) { memzero(key); throw e2; }
+      try { await backend.devices.add({ pub: device.pub, sig: await signed(device, 'link'), box: sealed.box, nonce: sealed.nonce, device: '' }); } catch (e2) { memzero(key); throw e2; }
       forgetFirst();
       await openAccount(who, key);
       toast(`The drive is linked to ${who.name}: from now on it opens the account on its own.`);
@@ -596,9 +611,16 @@ async function drawDevices() {
   const box = qs('[data-devices]');
   box.replaceChildren(h('p', { class: 'small muted' }, 'Looking…'));
   let list;
-  try { list = await backend.devices.list(); } catch (e) { box.replaceChildren(h('p', { class: 'small bad-text' }, e.message)); return; }
+  let driveOnly;
+  try { ({ devices: list, driveOnly } = await backend.devices.list()); } catch (e) { box.replaceChildren(h('p', { class: 'small bad-text' }, e.message)); return; }
   box.replaceChildren();
-  if (!list.length) { box.append(h('p', { class: 'small muted' }, 'None yet. Lock, open the drive here, and link it from ☁ Account; or sync with this account from the desktop app.')); return; }
+  qs('[data-only-drives]').checked = driveOnly === true;
+  qs('[data-only-drives]').disabled = !list.length;
+  qs('[data-only-drives-field]').classList.toggle('muted', !list.length);
+  // A new password doesn't shut a drive out (a drive proves itself with a key of its own), so the password form below says so while any is linked.
+  const n = list.length;
+  qs('[data-password-drives]').textContent = n ? `${n === 1 ? 'The drive above keeps' : `The ${n} drives above keep`} opening this account whatever its password is: a drive proves itself with a key of its own, not the password. Lost one? Remove it above first, or whoever finds it and knows its password keeps a way in.` : '';
+  if (!n) { box.append(h('p', { class: 'small muted' }, 'None yet. Lock, open the drive here, and link it from ☁ Account; or sync with this account from the desktop app.')); return; }
   const mine = drive ? (() => { const dv = dev.deviceOf(drive.key); const pub = dv.pub; dv.forget(); return pub; })() : null;
   for (const d of list) {
     const isMine = d.pub === mine;
@@ -616,7 +638,48 @@ qs('[data-settings]').addEventListener('click', () => {
   if (state.place?.drive || state.place?.readonly) return;
   qs('[data-account-name]').value = state.place?.name ?? '';
   qs('[data-account-error]').textContent = '';
+  deleteForm.reset();
+  qs('[data-delete-error]').textContent = '';
   drawDevices();
+});
+qs('[data-only-drives]').addEventListener('change', async (e) => {
+  const on = e.target.checked;
+  try {
+    const r = await backend.driveOnly(on);
+    e.target.checked = r.driveOnly;
+    toast(r.driveOnly ? 'From now on this account opens only with one of its drives.' : 'A name and password sign in to this account again.');
+  } catch (e2) {
+    e.target.checked = !on;
+    toast(e2.message, true);
+  }
+});
+qs('[data-end-others]').addEventListener('click', async () => {
+  try {
+    const r = await backend.endOtherSessions();
+    toast(r.ended ? `Signed out ${plural(r.ended, 'other session', 'other sessions')}.` : 'Nothing else was signed in.');
+  } catch (e) { toast(e.message, true); }
+});
+const deleteForm = qs('[data-delete-form]');
+deleteForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const errEl = qs('[data-delete-error]');
+  errEl.textContent = '';
+  const password = deleteForm.password.value;
+  if (password === '') { errEl.textContent = 'Type the account\'s password.'; deleteForm.password.focus(); return; }
+  qsa('button, input', deleteForm).forEach((el) => { el.disabled = true; });
+  let pw = null;
+  try {
+    // The password's sign-in secret, as a sign-in makes it: stretched with the account's own head.
+    const head = await backend.head();
+    await tick();
+    pw = fmt.stretch(password, head);
+    await backend.deleteAccount(fmt.loginSecret(pw));
+    deleteForm.reset();
+    ui.lock('Your account on this server is deleted. Your drives keep their own copies.');
+  } catch (e2) { errEl.textContent = e2.message; } finally {
+    memzero(pw);
+    qsa('button, input', deleteForm).forEach((el) => { el.disabled = false; });
+  }
 });
 accountForm.addEventListener('submit', async (e) => {
   e.preventDefault();

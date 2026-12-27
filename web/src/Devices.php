@@ -12,7 +12,11 @@ use XeAgent\Clock;
  * data folder.
  *
  *   <data>/devices/<hash of the public key>.json      {pub, account, box, nonce, added, seen, name}
- *   <data>/challenges/<hash of the public key>.json   {challenge, expires}: one at a time, good for two minutes, used once
+ *   <data>/challenges/<hash of the public key>.json   {challenge, expires, ip}: one at a time, good for two minutes, used once
+ *
+ * What a drive signs (device.js challengeText): "xe-vault device v2\n<action>\n<host>\n<challenge>", the action being
+ * login, join or link, so a signature answers one question on one server once. (v1, "xe-vault device login v1\n<host>\n
+ * <challenge>", named no action; it's still accepted for the 0.4.0 desktop app, and goes once that's behind us.)
  */
 final class Devices
 {
@@ -21,34 +25,47 @@ final class Devices
     private const BOX = '~^[0-9a-f]{96}$~';
     private const NONCE = '~^[0-9a-f]{48}$~';
 
-    /** Challenges waiting at once, at most: anyone may ask for one, so the folder can't be made to grow without end. */
-    public const MAX_WAITING = 500;
+    /**
+     * Challenges waiting at once, at most, from one address (anyone may ask for one; a drive signs its challenge within
+     * seconds, so a person never has more than one or two waiting) and in all (the folder can't be made to grow without
+     * end). Both answer a 429 until the oldest run out, two minutes at most.
+     */
+    public static int $maxWaitingEach = 20;
+    public static int $maxWaiting = 2000;
 
     /** A fresh challenge for a device to sign (an earlier one for the same device is dropped; ones past their time are swept). */
-    public static function Challenge(string $pub): string
+    public static function Challenge(string $pub, string $ip = ''): string
     {
         $pub = self::CheckPub($pub);
         $waiting = 0;
+        $mine = 0;
+        $own = self::File('challenges', $pub);
         foreach (glob(Config::Dir('challenges') . '/*.json') ?: [] as $f)
         {
             $c = json_decode((string)@file_get_contents($f), true);
             if (!is_array($c) || (int)($c['expires'] ?? 0) < Clock::Now())
                 @unlink($f);
-            else
+            elseif ($f !== $own)
+            {
                 $waiting++;
+                if (($c['ip'] ?? '') === $ip)
+                    $mine++;
+            }
         }
-        if ($waiting >= self::MAX_WAITING)
+        if ($mine >= self::$maxWaitingEach)
+            throw new Wait('Too many drive sign-ins are waiting from this address: try again in a minute or two.');
+        if ($waiting >= self::$maxWaiting)
             throw new Wait('The server is busy with sign-ins: try again in a minute.');
         $challenge = bin2hex(random_bytes(16));
-        self::Write(self::File('challenges', $pub), json_encode(['challenge' => $challenge, 'expires' => Clock::Now() + 120]));
+        self::Write($own, json_encode(['challenge' => $challenge, 'expires' => Clock::Now() + 120, 'ip' => $ip]));
         return $challenge;
     }
 
     /**
-     * The device's answer checked: the signature over the challenge waiting for it, under this host, with the device's
-     * key; the challenge is used up. Throws (InvalidArgumentException) for anything else.
+     * The device's answer checked: the signature over the challenge waiting for it, under this host and for this action
+     * (login, join or link), with the device's key; the challenge is used up. Throws (InvalidArgumentException) for anything else.
      */
-    public static function Verify(string $pub, string $sig, string $host): void
+    public static function Verify(string $pub, string $sig, string $host, string $action = 'login'): void
     {
         $pub = self::CheckPub($pub);
         $file = self::File('challenges', $pub);
@@ -56,9 +73,13 @@ final class Devices
         @unlink($file);
         if (!is_array($c) || !is_string($c['challenge'] ?? null) || (int)($c['expires'] ?? 0) < Clock::Now())
             throw new \InvalidArgumentException('That drive\'s sign-in took too long or came out of turn: try again.');
-        $text = "xe-vault device login v1\n$host\n{$c['challenge']}";
-        if (!preg_match(self::SIG, $sig) || !sodium_crypto_sign_verify_detached(hex2bin($sig), $text, hex2bin($pub)))
+        if (!preg_match(self::SIG, $sig))
             throw new \InvalidArgumentException('That isn\'t the drive\'s signature.');
+        // v2 names the action; v1 is the 0.4.0 desktop app's (see the top).
+        foreach (["xe-vault device v2\n$action\n$host\n{$c['challenge']}", "xe-vault device login v1\n$host\n{$c['challenge']}"] as $text)
+            if (sodium_crypto_sign_verify_detached(hex2bin($sig), $text, hex2bin($pub)))
+                return;
+        throw new \InvalidArgumentException('That isn\'t the drive\'s signature.');
     }
 
     /** What the server keeps for a device, or null: {pub, account, box, nonce, added, seen, name}. */
@@ -107,13 +128,14 @@ final class Devices
         return $out;
     }
 
-    /** A drive no longer opens the account (its sessions go on until they end; the key it holds is the vault's own, unchanged). */
+    /** A drive no longer opens the account, and the sessions it opened end now (the key it holds is the vault's own, unchanged: a lost drive calls for a new vault key, not only this). */
     public static function Remove(string $accountId, string $pub): void
     {
         $d = self::Of($pub);
         if ($d === null || $d['account'] !== $accountId)
             throw new \InvalidArgumentException('That drive doesn\'t open this account.');
         @unlink(self::File('devices', $pub));
+        Sessions::EndDevice($accountId, $pub);
     }
 
     /** Every drive of an account, when the account goes. */

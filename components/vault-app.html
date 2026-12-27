@@ -162,11 +162,21 @@
                 <h3>Drives that open it</h3>
                 <p class="small muted">A drive signs in to this account on its own (its password opens the drive; a key made from the drive's proves it to the server). One is linked from the sign-in page's "Sign in with a drive", or by the desktop app's "Sync with the web".</p>
                 <div class="devices" data-devices></div>
+                <label class="check small" data-only-drives-field><input type="checkbox" data-only-drives> Open this account only with one of its drives. A name and password alone won't sign in: whoever learns the password still needs a drive. To link another drive later, turn this off first, then on again.</label>
+                <h3>Signed in elsewhere</h3>
+                <div class="buttons"><span class="grow small muted">Every other browser or app signed in to this account is signed out; this one stays.</span><button type="button" data-end-others>Sign out everywhere else</button></div>
+            </form>
+            <form class="account" data-web-only hidden data-delete-form autocomplete="off">
+                <h3>Delete this account</h3>
+                <p class="small muted">The account, its vault and its drives' links on this server go for good; your drives keep their own copies. The account's password once more, to be sure it's you.</p>
+                <label class="field">The account's password <input type="password" name="password" autocomplete="current-password"></label>
+                <div class="buttons"><span class="grow small bad-text" data-delete-error></span><button type="submit" class="danger">Delete the account</button></div>
             </form>
             <form class="change-pw" data-password-form autocomplete="off">
                 <h3>Change the vault's password</h3>
                 <p class="small muted" data-drive-only>The password opens this vault for every xe app that uses the drive vault. What's in it stays as it is.</p>
                 <p class="small muted" data-web-only hidden>Your new password is stretched in this browser like the old one; the server learns neither. What's in the vault stays as it is.</p>
+                <p class="small muted" data-web-only hidden data-password-drives></p>
                 <label class="field">Password now <input type="password" name="old" autocomplete="current-password"></label>
                 <label class="field">New password <input type="password" name="new" autocomplete="new-password" data-minlength></label>
                 <label class="field">The same again <input type="password" name="new2" autocomplete="new-password"></label>

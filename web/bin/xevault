@@ -13,6 +13,7 @@
  *   php web/bin/xevault invite [--days=7]                   an invite code for one new account: give it to the person
  *   php web/bin/xevault accounts                            every account, with what it holds
  *   php web/bin/xevault remove <name> --yes                 an account and everything in it, gone
+ *   php web/bin/xevault drive-only <name> on|off            whether the account opens with one of its drives alone (off: the way back in when the drives are gone)
  *   php web/bin/xevault docroot <folder>                    a stub index.php and .htaccess in a web root that point here
  *
  * Signed in, the admin has the same things on the page: 🛠 Server in the sidebar.
@@ -165,8 +166,8 @@ try
             if (!$all)
                 echo "No accounts yet.\n";
             foreach ($all as $a)
-                printf("%-24s made %s  last sign-in %-20s  %6.1f MB in %d item(s)%s%s\n", $a['name'], substr($a['created'], 0, 10), $a['seen'] !== '' ? $a['seen'] : 'never', $a['bytes'] / 1048576, $a['items'],
-                    $a['drives'] ? "  {$a['drives']} drive(s)" : '', $a['admin'] ? '  (the admin)' : '');
+                printf("%-24s made %s  last sign-in %-20s  %6.1f MB in %d item(s)%s%s%s\n", $a['name'], substr($a['created'], 0, 10), $a['seen'] !== '' ? $a['seen'] : 'never', $a['bytes'] / 1048576, $a['items'],
+                    $a['drives'] ? "  {$a['drives']} drive(s)" : '', $a['driveOnly'] ? '  drive-only' : '', $a['admin'] ? '  (the admin)' : '');
             if ($all && !array_filter(array_column($all, 'admin')))
                 echo Config::Get()['first_admin'] ? "(No admin yet: the first account made on the page becomes it.)\n" : "(No admin: php web/bin/xevault admin <name>.)\n";
             break;
@@ -180,6 +181,15 @@ try
             if ($wasAdmin)
                 echo "That was the admin: there's none now (php web/bin/xevault admin <name>).\n";
             break;
+        case 'drive-only':
+            $name = $args[1] ?? '';
+            $onOff = $args[2] ?? '';
+            if ($name === '' || !in_array($onOff, ['on', 'off'], true))
+                throw new InvalidArgumentException('drive-only <name> on|off: whether the account opens with one of its drives alone, a name and password refused. off is the way back in for someone whose drives are all gone.');
+            $a = Accounts::ByName($name) ?? throw new InvalidArgumentException("There's no account called $name.");
+            Accounts::SetDriveOnly($a, $onOff === 'on');
+            echo $onOff === 'on' ? "$name opens only with one of its drives now.\n" : "$name signs in with its name and password again.\n";
+            break;
         case 'docroot':
             $dir = rtrim((string)($args[1] ?? ''), '/');
             if ($dir === '' || !is_dir($dir))
@@ -190,7 +200,7 @@ try
             echo "Written: $dir/index.php (requires $target) and $dir/.htaccess\n";
             break;
         default:
-            echo "xe-vault web admin:\n  setup [--data=<folder>] [--http] [--signup=open|invite|off] [--admin=<name> | --first-admin]\n  admin [<name>]\n  signup open|invite|off\n  invite [--days=7]\n  accounts\n  remove <name> --yes\n  docroot <folder>\n";
+            echo "xe-vault web admin:\n  setup [--data=<folder>] [--http] [--signup=open|invite|off] [--admin=<name> | --first-admin]\n  admin [<name>]\n  signup open|invite|off\n  invite [--days=7]\n  accounts\n  remove <name> --yes\n  drive-only <name> on|off\n  docroot <folder>\n";
             if ($cmd !== 'help')
                 exit(1);
     }

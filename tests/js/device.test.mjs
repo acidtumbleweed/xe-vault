@@ -17,11 +17,13 @@ test('a drive\'s identity: from its key, the same every time; a signature over t
   assert.match(a.pub, /^[0-9a-f]{64}$/);
   assert.notEqual(dev.deviceOf(f.sodium.randombytes_buf(32)).pub, a.pub);
   const text = dev.challengeText('vault.example.com', 'abc123');
-  assert.equal(text, 'xe-vault device login v1\nvault.example.com\nabc123');
+  assert.equal(text, 'xe-vault device v2\nlogin\nvault.example.com\nabc123');
+  assert.equal(dev.challengeText('vault.example.com', 'abc123', 'join'), 'xe-vault device v2\njoin\nvault.example.com\nabc123');
   const sig = a.sign(text);
   assert.ok(f.sodium.crypto_sign_verify_detached(f.hex.to(sig), f.utf8.encode(text), f.hex.to(a.pub)));
   assert.ok(!f.sodium.crypto_sign_verify_detached(f.hex.to(sig), f.utf8.encode(dev.challengeText('other.example.com', 'abc123')), f.hex.to(a.pub)), 'bound to the host');
   assert.ok(!f.sodium.crypto_sign_verify_detached(f.hex.to(sig), f.utf8.encode(dev.challengeText('vault.example.com', 'abc124')), f.hex.to(a.pub)), 'and to the challenge');
+  assert.ok(!f.sodium.crypto_sign_verify_detached(f.hex.to(sig), f.utf8.encode(dev.challengeText('vault.example.com', 'abc123', 'link')), f.hex.to(a.pub)), 'and to the action');
   const account = f.sodium.randombytes_buf(32);
   const sealed = dev.sealKey(account, key);
   assert.match(sealed.nonce, /^[0-9a-f]{48}$/);

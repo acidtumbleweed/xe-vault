@@ -14,7 +14,7 @@ use XeVault\Items;
  * one way from the stretched password (format.js loginSecret). Neither the password nor the vault's key ever reaches
  * the server, so the server can't open a vault, and neither can someone who copies the data folder.
  *
- *   <data>/accounts/<id>/account.json         {id, name, created, verifier, changed?, seen?}
+ *   <data>/accounts/<id>/account.json         {id, name, created, verifier, changed?, seen?, driveOnly?}
  *   <data>/accounts/<id>/xe-vault/            vault.json, README.txt, com.acidtumbleweed.xevault/*.xev (Items)
  *   <data>/names/<name>                       the account's id (a name is taken once)
  *   <data>/invites/<hash of the code>.json    {expires}
@@ -23,6 +23,8 @@ use XeVault\Items;
 final class Accounts
 {
     public const NAME = '~^[a-z0-9][a-z0-9._-]{1,39}$~';
+    /** What a right password gets when the account opens with a drive alone (Settings on the page; `driveOnly` in account.json). */
+    public const DRIVE_ONLY = 'This account opens only with one of its drives: on the sign-in page, open the drive (💾), then ☁ Account.';
     private const README = <<<TXT
         xe-vault (web)
         ==============
@@ -324,7 +326,7 @@ final class Accounts
                 continue;
             [$bytes, $items] = self::Usage($a['id']);
             $out[] = ['name' => $a['name'], 'created' => $a['created'], 'seen' => $a['seen'] ?? '', 'bytes' => $bytes, 'items' => $items, 'admin' => $a['id'] === $admin,
-                'drives' => count(Devices::OfAccount($a['id']))];
+                'drives' => count(Devices::OfAccount($a['id'])), 'driveOnly' => !empty($a['driveOnly'])];
         }
         usort($out, fn($x, $y) => strcmp($x['name'], $y['name']));
         return $out;
@@ -335,6 +337,23 @@ final class Accounts
     {
         $a['seen'] = gmdate('Y-m-d\TH:i:s\Z', Clock::Now());
         self::Write(self::Root($a['id']) . '/account.json', json_encode($a, JSON_PRETTY_PRINT) . "\n");
+    }
+
+    /**
+     * Whether the account opens with one of its drives alone, a name and password refused (the drive is the second
+     * factor: whoever learns the password still needs a drive). On only while a drive is linked; off is the way back
+     * in for someone whose drives are all gone (Settings while signed in with a drive, or php web/bin/xevault drive-only <name> off).
+     */
+    public static function SetDriveOnly(array $a, bool $on): array
+    {
+        if ($on && !Devices::OfAccount($a['id']))
+            throw new \InvalidArgumentException('Link a drive to this account first: with none, nothing could open it.');
+        if ($on)
+            $a['driveOnly'] = true;
+        else
+            unset($a['driveOnly']);
+        self::Write(self::Root($a['id']) . '/account.json', json_encode($a, JSON_PRETTY_PRINT) . "\n");
+        return $a;
     }
 
     /** A new name for an account (a drive's generic name made a person's): the names index moves; the id, the vault and the sessions stay. */

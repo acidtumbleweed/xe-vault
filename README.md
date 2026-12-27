@@ -53,8 +53,9 @@ password, so every xe app's things and your passwords travel together on one sti
   can't bring one back), and a file that only one side has goes across, encrypted again with the other's key. The
   drive signs in to the server on its own: a signing key made from its vault key proves it's the same drive, and
   the server keeps your account's key sealed so that only the drive opens it. The first time, the dialog makes an
-  account for the drive (named `drive-…`, or as you say; the drive's password signs in to it on the web too) or links
-  the drive to an account you have there. The server's address is kept in the vault, so the next sync is one click.
+  account for the drive (named `drive-…`, or as you say, with an online password of its own for signing in without the
+  drive: not the drive's password, so that if someone learns one the other still stands) or links the drive to an
+  account you have there. The server's address is kept in the vault, so the next sync is one click.
 - **On the drive** the passwords are one encrypted item, `xe-vault/com.acidtumbleweed.xevault/passwords.xev`, and
   each file is one more beside it, `file-<id>.xev`: XChaCha20-Poly1305 with the vault's key, written whole to a
   temporary name and renamed, so a drive pulled out at the wrong moment leaves the old copy, never half a new one.

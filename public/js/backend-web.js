@@ -40,14 +40,20 @@ export function webBackend(base = '') {
       /** An account for the drive: named `name` (or by the server when ''), with the drive's own head and sign-in secret, its key sealed for the drive. */
       join: async ({ pub, sig, name, code, head, secret, box, nonce, device }) => signedIn(await c.post('/api/device/join', { pub, sig, name, ...(code ? { code } : {}), head, secret, box, nonce, device })),
     },
-    /** The drives that open this account (signed in): listed, one more (its signature, the key sealed for it), one fewer. */
+    /** The drives that open this account (signed in): listed ({devices, driveOnly}), one more (its signature, the key sealed for it), one fewer. */
     devices: {
-      list: async () => (await c.post('/api/devices')).devices,
+      list: () => c.post('/api/devices'),
       add: ({ pub, sig, box, nonce, device }) => c.post('/api/devices/add', { pub, sig, box, nonce, device }),
       remove: (pub) => c.post('/api/devices/remove', { pub }),
     },
     /** A new name for this account: {name}. */
     rename: (name) => c.post('/api/account/rename', { name }),
+    /** Whether this account opens with one of its drives alone (a name and password refused): {driveOnly}. */
+    driveOnly: (on) => c.post('/api/account/drive-only', { on }),
+    /** This account and everything of it, gone; `secret` is the sign-in secret of its password, asked again: {ok}. */
+    deleteAccount: (secret) => c.post('/api/account/delete', { secret }),
+    /** Every other session of this account ends: {ended}. */
+    endOtherSessions: () => c.post('/api/sessions/end-others'),
     /** The admin's (admin.js): the server's facts for the Server panel, the sign-up rule, an invite, an account removed. */
     admin: {
       state: () => c.post('/api/admin'),

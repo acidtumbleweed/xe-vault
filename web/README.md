@@ -41,27 +41,51 @@ sign in. It can't open a vault, and neither can anyone who copies its disk.
   one-time challenge the server sends and the drive signs, bound to the server's host: nothing reusable crosses the
   wire, and nothing of the drive is stored on the phone. The first time, an account is made for the drive (as the
   sign-up rule allows: an invite code when it's `invite`; named `drive-<10 hex>` unless you name it; its vault is the
-  drive's, so the drive's password signs in to it by name too), or the drive is linked to an account you have (its
-  name and password, once; the account's key is then sealed for the drive); what's on the drive is synced into the
-  account, and the window switches to it. In the desktop app the same happens from "Sync with the web", with the
-  server's address. Settings lists an account's drives and removes one; `Accounts` on the server sees nothing of
-  them but their count.
+  drive's, under an **online password** you choose then, which must not be the drive's: the drive opens the account
+  on its own, the online password signs in without it from any browser, and if someone learns one the other still
+  stands), or the drive is linked to an account you have (its name and password, once; the account's key is then
+  sealed for the drive); what's on the drive is synced into the account, and the window switches to it. In the
+  desktop app the same happens from "Sync with the web", with the server's address. Settings lists an account's
+  drives and removes one (the sessions that drive opened end with it); `Accounts` on the server sees nothing of them
+  but their count. A new password on the web changes the online one only: the drive keeps its own, and a drive
+  linked to the account keeps opening it whatever the password is (the dialog says so), so a lost drive is removed
+  in Settings, not out-passworded.
+- **Drive-only**: Settings can make an account open with one of its drives alone. A name and password are then
+  refused (the right password is told why; a wrong one is told what it's always told), so whoever learns the
+  password still needs a drive: the drive is the second factor. The last drive can't be removed while it's on; to
+  link another drive, turn it off first. `php web/bin/xevault drive-only <name> off`, on the server, is the way back
+  in for someone whose drives are all gone. Settings also signs the account out everywhere else, and deletes the
+  account (its password once more; the admin's account is handed over first, on the server).
 - **Sessions**: a cookie the page can't read (`HttpOnly`, `Secure`, `SameSite=Strict`, `__Host-`), ended by locking,
   by 30 minutes without a request, by 12 hours whatever happens, and for every other device when the password changes.
   A session on its own opens nothing: the key is in the page, and only while it's open. The desktop app, syncing a
   drive with an account here from its own window (another origin, `http://127.0.0.1:<port>`), gets the session as a
   token in a header instead; for such a request the cookie counts for nothing, so no other site can act on it, and
-  the account's own settings (its password, its name) and the admin's panel are refused: those are for this page.
-- **Guessing is slowed**: after five misses a name waits a minute, then two, four… up to an hour; the same per address.
-  The question "what should I stretch this name's password with?" is answered the same way for a name that isn't an
-  account (a steady made-up salt), so it doesn't say which names are.
+  the account's own settings (its password, its name, drive-only, deleting it, its other sessions) and the admin's
+  panel are refused: those are for this page.
+- **Guessing is slowed**: after five misses a name from one address waits a minute, then two, four… up to an hour;
+  a name from anywhere after thirty (so a stranger who knows your name can't keep you out from elsewhere); an
+  address after twenty. A drive's sign-in challenges are capped per address and in all, and last two minutes. The
+  question "what should I stretch this name's password with?" is answered the same way for a name that isn't an
+  account (a steady made-up salt), so it doesn't say which names are. The page, for its part, refuses to stretch a
+  password with less than libsodium's interactive costs whatever the server answers, and checks the vault's head it
+  gets after signing in against that answer: a tampered server can't ask for a cheap sign-in secret and guess the
+  password from it.
 - **Headers**: a Content Security Policy that allows nothing inline and nothing from elsewhere (`default-src 'none'`),
-  HSTS, no framing, no referrer, `nosniff`. POSTs need a header a form on another site can't send, and the browser's
-  own word (`Sec-Fetch-Site`, `Origin`) that they come from this site, or from an app on the person's own computer
-  (the desktop app's window), which is answered with CORS for that origin alone.
-- **Honest limit**: the server serves the JavaScript. Whoever controls the server (or your connection, without HTTPS)
+  HSTS, no framing, no referrer, `nosniff`, no `X-Powered-By`. POSTs need a header a form on another site can't send,
+  and the browser's own word (`Sec-Fetch-Site`, `Origin`) that they come from this site, or from an app on the
+  person's own computer (the desktop app's window), which is answered with CORS for that origin alone. An item's
+  body (up to 28 MB) is read only once the session is known to be good.
+- **Honest limits**: the server serves the JavaScript. Whoever controls the server (or your connection, without HTTPS)
   could serve a page that sends your password. That's the one thing a web vault can't protect you from, so run it on
-  a host you trust, over HTTPS only, and keep the desktop app for a copy on a drive.
+  a host you trust, over HTTPS only, and keep the desktop app for a copy on a drive. Two more to know: a copy of the
+  data folder can't open a vault, but it can guess at the password offline, at Argon2id's cost per guess (the
+  config's pepper protects only the sign-in verifier, not `vault.json`), so the password's length is the defence,
+  and a few words beat ten characters; and on a host with a CDN in front (Hostinger's `hcdn`) TLS ends at that
+  edge, which sees sign-in secrets and session tokens like it sees every site there. Behind Hostinger's CDN the
+  server already puts the visitor's address in `REMOTE_ADDR`, which the counters above key on; put Cloudflare in
+  front as well and every visitor would share one address, so twenty wrong tries from anyone would lock sign-in for
+  all. Don't.
 
 ## Putting it on Hostinger (or any PHP host)
 

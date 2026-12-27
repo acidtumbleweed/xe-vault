@@ -109,6 +109,12 @@ export function openVault(head, password) {
   try { return openVaultWith(head, pw); } finally { sodium.memzero(pw); }
 }
 
+/** Whether a password opens a vault's head (a stretch, a moment); the key is dropped. For telling two passwords apart without keeping either. */
+export function opensVault(head, password) {
+  let key = null;
+  try { key = openVault(head, password); return true; } catch { return false; } finally { if (key) sodium.memzero(key); }
+}
+
 /** The vault key from its head and the stretched password (stretch(password, head)). */
 export function openVaultWith(head, pw) {
   const h = checkHead(head);
@@ -136,6 +142,28 @@ export function rewrap(head, key, newPassword) {
 export function loginSecret(pw) {
   return hex.of(sodium.crypto_generichash(32, utf8.encode('xe-vault web sign-in v1'), pw));
 }
+
+/**
+ * The least a password may be stretched with before a sign-in secret is made from it: libsodium's INTERACTIVE costs.
+ * Every vault these apps make uses more (kdf above: MODERATE ops, 128 MB), so a server that answers less is asking for
+ * a secret that's cheap to guess the password from offline, and with the password it opens the vault it keeps.
+ */
+export const KDF_FLOOR = { ops: 2, mem: 64 * 1024 * 1024 };
+
+/**
+ * A server's answer to "what do I stretch this name's password with?" ({salt, ops, mem}, backend-web.js kdf), checked
+ * before the password is stretched: the shape, and the floor. Throws for anything else. {salt (hex), ops, mem}.
+ */
+export function checkKdf(k) {
+  const ops = Number(k?.ops);
+  const mem = Number(k?.mem);
+  if (!k || typeof k !== 'object' || !isHex(k.salt, sodium.crypto_pwhash_SALTBYTES) || !Number.isInteger(ops) || !Number.isInteger(mem)) throw new Error('The server\'s answer to what to stretch the password with isn\'t one.');
+  if (ops < KDF_FLOOR.ops || mem < KDF_FLOOR.mem) throw new Error('The server asked for the password to be stretched less than any xe-vault ever does, which only a tampered server (or connection) would: not signing in. Change your password from a device you trust.');
+  return { salt: k.salt, ops, mem };
+}
+
+/** Whether a kdf answer and a vault's head say the same (salt, ops, mem): after a sign-in, the head the server hands over must be the one it said to stretch for. */
+export const sameKdf = (k, head) => !!head?.kdf && k.salt === head.kdf.salt && Number(k.ops) === Number(head.kdf.ops) && Number(k.mem) === Number(head.kdf.mem);
 
 // endregion
 

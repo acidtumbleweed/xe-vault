@@ -11,6 +11,7 @@ import { webBackend } from './backend-web.js';
 import * as fmt from './format.js';
 import * as dev from './device.js';
 import { sync, said, backendSide } from './sync.js';
+import { signIn, onlineVault } from './signin.js';
 import { ui, state, qs, qsa, h, toast } from './app.js';
 const { MIN_PASSWORD } = fmt;
 
@@ -147,8 +148,8 @@ function serverOf(text) {
   if (u.username || u.password) throw new Error('No name or password in the address: the drive signs in.');
   return { url: `${u.protocol}//${u.host}`, host: u.host.toLowerCase() };
 }
-/** The drive's answer to a fresh challenge from that server. */
-const signed = async (b, device, host) => device.sign(dev.challengeText(host, await b.device.challenge(device.pub)));
+/** The drive's answer to a fresh challenge from that server, for one action (login, join or link). */
+const signed = async (b, device, host, action) => device.sign(dev.challengeText(host, await b.device.challenge(device.pub), action));
 
 syncForm.addEventListener('submit', async (ev) => {
   ev.preventDefault();
@@ -156,10 +157,12 @@ syncForm.addEventListener('submit', async (ev) => {
   qs('[data-sync-web-summary]').hidden = true;
   const mode = first ? (qs('input[name=first]:checked', syncForm)?.value === 'link' || first.signup === 'off' ? 'link' : 'make') : web ? 'again' : 'login';
   if (mode === 'make' && first.signup === 'invite' && syncForm.code.value.trim() === '') { syncErr.textContent = 'Type the invite code you were given.'; syncForm.code.focus(); return; }
-  if (mode === 'make' && syncForm.drivepw.value === '') { syncErr.textContent = 'Type the drive\'s password once more.'; syncForm.drivepw.focus(); return; }
+  if (mode === 'make' && syncForm.onlinepw.value === '') { syncErr.textContent = 'Choose a password for the account online.'; syncForm.onlinepw.focus(); return; }
+  if (mode === 'make' && [...syncForm.onlinepw.value].length < MIN_PASSWORD) { syncErr.textContent = `Use at least ${MIN_PASSWORD} characters (a few words is good).`; syncForm.onlinepw.focus(); return; }
+  if (mode === 'make' && syncForm.onlinepw.value !== syncForm.onlinepw2.value) { syncErr.textContent = 'The two passwords aren\'t the same.'; syncForm.onlinepw2.focus(); return; }
   if (mode === 'link' && syncForm.name.value.trim() === '') { syncErr.textContent = 'Type the account\'s name.'; syncForm.name.focus(); return; }
   if (mode === 'link' && syncForm.webpw.value === '') { syncErr.textContent = 'Type the account\'s password.'; syncForm.webpw.focus(); return; }
-  ui.busy(syncForm, true, mode === 'login' || mode === 'again' ? 'Signing in with the drive…' : mode === 'make' ? 'Making the account…' : 'Signing in… a strong password takes a moment.');
+  ui.busy(syncForm, true, mode === 'login' || mode === 'again' ? 'Signing in with the drive…' : mode === 'make' ? 'Making the account… a strong password takes a moment.' : 'Signing in… a strong password takes a moment.');
   let pw = null;
   try {
     await fmt.ready;
@@ -168,7 +171,7 @@ syncForm.addEventListener('submit', async (ev) => {
       const b = webBackend(url);
       const device = dev.deviceOf(store.key);
       let who;
-      try { who = await b.device.login(device.pub, await signed(b, device, host)); } catch (e) {
+      try { who = await b.device.login(device.pub, await signed(b, device, host, 'login')); } catch (e) {
         device.forget();
         throw e;
       }
@@ -186,32 +189,27 @@ syncForm.addEventListener('submit', async (ev) => {
       web = { url, host, backend: b, key, who };
     } else if (mode === 'make') {
       const { url, host, backend: b, device, signup } = first;
-      // The account's vault is this drive's: its head, the sign-in secret from the drive's password (typed once more, here: the page holds the key, not the password), the key sealed for the drive.
+      // The account's vault is this drive's, under the online password (not the drive's; a stretch or two: a moment), the key sealed for the drive.
       const head = await backend.head(state.drive);
       await tick();
-      pw = fmt.stretch(syncForm.drivepw.value, head);
-      let opens = false;
-      try { opens = fmt.openVaultWith(head, pw).every((v, i) => v === store.key[i]); } catch { /* not the password */ }
-      if (!opens) throw new Error('That isn\'t this drive\'s password.');
+      const online = onlineVault(head, store.key, syncForm.onlinepw.value);
+      pw = online.pw;
       const sealed = dev.sealKey(store.key, store.key);
-      const who = await b.device.join({ pub: device.pub, sig: await signed(b, device, host), name: syncForm.account.value.trim(), code: signup === 'invite' ? syncForm.code.value.trim() : '',
-        head, secret: fmt.loginSecret(pw), box: sealed.box, nonce: sealed.nonce, device: state.place.name });
+      const who = await b.device.join({ pub: device.pub, sig: await signed(b, device, host, 'join'), name: syncForm.account.value.trim(), code: signup === 'invite' ? syncForm.code.value.trim() : '',
+        head: online.head, secret: fmt.loginSecret(pw), box: sealed.box, nonce: sealed.nonce, device: state.place.name });
       device.forget();
       first = null;
       web = { url, host, backend: b, key: new Uint8Array(store.key), who };
       toast(`An account called ${who.name} is made for this drive on ${host}.`);
     } else if (mode === 'link') {
       const { url, host, backend: b, device } = first;
-      const name = syncForm.name.value.trim();
-      const k = await b.kdf(name);
       await tick();
-      pw = fmt.stretch(syncForm.webpw.value, fmt.hex.to(k.salt), Number(k.ops), Number(k.mem));
-      const who = await b.login(name, fmt.loginSecret(pw));
-      const head = await b.head();
-      if (!head) throw new Error('That account has no vault yet.');
+      let who;
+      let head;
+      ({ who, head, pw } = await signIn(b, syncForm.name.value.trim(), syncForm.webpw.value));
       const key = fmt.openVaultWith(head, pw);
       const sealed = dev.sealKey(key, store.key);
-      await b.devices.add({ pub: device.pub, sig: await signed(b, device, host), box: sealed.box, nonce: sealed.nonce, device: state.place.name });
+      await b.devices.add({ pub: device.pub, sig: await signed(b, device, host, 'link'), box: sealed.box, nonce: sealed.nonce, device: state.place.name });
       device.forget();
       first = null;
       web = { url, host, backend: b, key, who };
