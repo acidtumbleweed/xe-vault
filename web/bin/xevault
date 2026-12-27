@@ -165,7 +165,8 @@ try
             if (!$all)
                 echo "No accounts yet.\n";
             foreach ($all as $a)
-                printf("%-24s made %s  last sign-in %-20s  %6.1f MB in %d item(s)%s\n", $a['name'], substr($a['created'], 0, 10), $a['seen'] !== '' ? $a['seen'] : 'never', $a['bytes'] / 1048576, $a['items'], $a['admin'] ? '  (the admin)' : '');
+                printf("%-24s made %s  last sign-in %-20s  %6.1f MB in %d item(s)%s%s\n", $a['name'], substr($a['created'], 0, 10), $a['seen'] !== '' ? $a['seen'] : 'never', $a['bytes'] / 1048576, $a['items'],
+                    $a['drives'] ? "  {$a['drives']} drive(s)" : '', $a['admin'] ? '  (the admin)' : '');
             if ($all && !array_filter(array_column($all, 'admin')))
                 echo Config::Get()['first_admin'] ? "(No admin yet: the first account made on the page becomes it.)\n" : "(No admin: php web/bin/xevault admin <name>.)\n";
             break;

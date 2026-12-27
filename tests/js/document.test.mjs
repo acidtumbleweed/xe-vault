@@ -157,3 +157,74 @@ test('sizes and types for people', () => {
   assert.deepEqual(['X.Jpg', 'noext', 'a.tar.gz', '.bashrc', 'dir.v1/file'].map(d.typeOf),
     ['image/jpeg', 'application/octet-stream', 'application/gzip', 'application/octet-stream', 'application/octet-stream']);
 });
+
+test('merge: two copies made one, the newer record winning, deletions remembered, same-named categories joined, files planned', () => {
+  const at = (t) => { now = t; };
+  const ids = (list) => list.map((r) => r.id).sort();
+  at('2026-12-20T10:00:00Z');
+  let a = d.blank();
+  let r = d.putEntry(a, { title: 'GitHub', password: 'one' }); a = r.data; const gh = r.id;
+  r = d.putEntry(a, { title: 'Bank', password: 'b1' }); a = r.data; const bank = r.id;
+  r = d.putEntry(a, { title: 'Old', password: 'o' }); a = r.data; const old = r.id;
+  r = d.addFileLine(a, { name: 'a.txt', size: 3 }); a = r.data; const fa = r.file.id;
+  r = d.addFileLine(a, { name: 'shared.pdf', size: 9 }); a = r.data; const fs = r.file.id;
+  // b is a copy of a at this point.
+  let b = d.clean(JSON.parse(JSON.stringify(a)));
+  // Then each side changes on its own: a at 11:00, b at 11:30.
+  at('2026-12-20T11:00:00Z');
+  const workA = '0000000000aa';
+  a = d.clean({ ...a, categories: [{ id: workA, name: 'Work' }] });                          // a makes "Work"
+  a = d.putEntry(a, { id: gh, title: 'GitHub', password: 'one', category: workA }).data;    // and files GitHub under it
+  a = d.putEntry(a, { id: bank, title: 'Bank', password: 'b2' }).data;                      // edits Bank
+  a = d.deleteEntry(a, old);                                                                 // deletes Old
+  a = d.deleteFileLine(a, fs);                                                               // deletes shared.pdf
+  at('2026-12-20T11:30:00Z');
+  const workB = 'ffffffffffbb';
+  b = d.clean({ ...b, categories: [{ id: workB, name: 'work' }] });                          // b makes its own "work"
+  b = d.putEntry(b, { id: gh, title: 'GitHub', password: 'two', category: workB }).data;    // edits GitHub, under it: newer than a's
+  b = d.putEntry(b, { id: bank, title: 'Bank', password: 'b3' }).data;                      // edits Bank: newer than a's
+  b = d.putEntry(b, { id: old, title: 'Old', password: 'o2' }).data;                        // edits Old: newer than a's deletion
+  r = d.putEntry(b, { title: 'Mail', password: 'm', category: workB }); b = r.data;         // a new one
+  r = d.addFileLine(b, { name: 'b.txt', size: 4 }); b = r.data; const fb = r.file.id;      // a new file
+  at('2026-12-20T12:00:00Z');
+  const m = d.merge(a, b);
+  const titles = Object.fromEntries(m.data.entries.map((e) => [e.title, e]));
+  assert.deepEqual(Object.keys(titles).sort(), ['Bank', 'GitHub', 'Mail', 'Old']);
+  assert.equal(titles.Bank.password, 'b3', 'the newer edit wins');
+  assert.equal(titles.Bank.updated, '2026-12-20T11:30:00Z');
+  assert.equal(titles.GitHub.password, 'two');
+  assert.equal(titles.Old.password, 'o2', 'edited after the other side deleted it: it comes back');
+  assert.equal(m.data.removed.entries[old], undefined, 'and its tombstone goes');
+  assert.deepEqual(ids(m.data.files), [fa, fb].sort(), 'shared.pdf stays deleted (nobody changed it after)');
+  assert.equal(m.data.removed.files[fs], '2026-12-20T11:00:00Z', 'remembered, so it doesn\'t come back from b');
+  assert.deepEqual(m.a, { add: [fb], remove: [] }, 'a needs b.txt from b');
+  assert.deepEqual(m.b, { add: [], remove: [fs] }, 'b has a.txt from the copy; it must drop shared.pdf');
+  assert.deepEqual(m.data.categories, [{ id: workA, name: 'Work', updated: '2026-12-20T11:00:00Z' }], 'Work and work became one: the smaller id');
+  assert.equal(titles.GitHub.category, workA, 'GitHub (b\'s version) moved to it');
+  assert.equal(titles.GitHub.updated, '2026-12-20T12:00:00Z', 'a moved record is a change, dated now');
+  assert.equal(titles.Mail.category, workA);
+  assert.equal(m.data.removed.categories[workB], '2026-12-20T12:00:00Z', 'the other category is a deletion, dated now');
+  // The same from the other side.
+  const m2 = d.merge(b, a);
+  assert.deepEqual(m2.data, m.data, 'the same document whichever side is a');
+  assert.deepEqual([m2.a, m2.b], [m.b, m.a]);
+  // Merging the result with either side again changes nothing.
+  assert.deepEqual(d.merge(m.data, b).data, m.data);
+  assert.deepEqual(d.merge(m.data, a).data, m.data);
+  // diff, for the words to the person.
+  assert.deepEqual(d.diff(a, m.data), { entries: { added: 2, changed: 2, removed: 0 }, files: { added: 1, changed: 0, removed: 0 }, categories: { added: 0, changed: 0, removed: 0 } }, 'from a\'s side: Mail and Old added, Bank and GitHub changed, b.txt added');
+  assert.deepEqual(d.diff(b, m.data), { entries: { added: 0, changed: 2, removed: 0 }, files: { added: 0, changed: 0, removed: 1 }, categories: { added: 1, changed: 0, removed: 1 } }, 'from b\'s: GitHub and Mail moved, shared.pdf gone, work replaced by Work');
+  // A deleted record put again is a new record (a new id): the deletion stays remembered for the old one.
+  let c = d.deleteEntry(m.data, gh);
+  assert.equal(c.removed.entries[gh], '2026-12-20T12:00:00Z');
+  r = d.putEntry(c, { id: gh, title: 'GitHub again' }); c = r.data;
+  assert.notEqual(r.id, gh);
+  assert.equal(c.removed.entries[gh], '2026-12-20T12:00:00Z');
+  // Tombstones are cleaned too: a year old they go, odd ones go, and one for a record that is here goes.
+  const cl = d.clean({ entries: [{ id: 'aaaaaaaaaaaa', title: 'Here' }], removed: { entries: { aaaaaaaaaaaa: '2026-12-20T09:00:00Z', bbbbbbbbbbbb: '2025-12-01T00:00:00Z', cccccccccccc: '2026-12-20T09:00:00Z', 'bad id': '2026-12-20T09:00:00Z', dddddddddddd: 'yesterday' }, junk: 1 }, sync: { url: ' https://vault.example.com ' } });
+  assert.deepEqual(cl.removed, { entries: { cccccccccccc: '2026-12-20T09:00:00Z' }, files: {}, categories: {} });
+  assert.deepEqual(cl.sync, { url: 'https://vault.example.com' });
+  assert.deepEqual(d.parse(d.serialize(m.data)), m.data, 'written and read back the same, tombstones and all');
+  assert.deepEqual(d.parse(utf8.encode('{"format":"xe-vault v2","categories":[],"entries":[],"files":[]}')), d.blank(), 'a document from before tombstones reads as blank');
+  at('2026-12-20T10:00:00Z');
+});

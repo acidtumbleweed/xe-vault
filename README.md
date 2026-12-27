@@ -47,6 +47,14 @@ password, so every xe app's things and your passwords travel together on one sti
   the same passwords and files, and a file that was only there is removed, so it's a true copy; items of other xe
   apps on that drive stay. Getting things back is the same the other way round: unlock the backup, copy to the
   drive.
+- **Sync with the web** (the side) makes this drive and your account on an xe-vault web server (below) the same,
+  both ways: record by record the newer version wins (every password, file and category carries the time it was
+  last changed), what was deleted on one side goes from the other (deletions are remembered for a year, so a sync
+  can't bring one back), and a file that only one side has goes across, encrypted again with the other's key. The
+  drive signs in to the server on its own: a signing key made from its vault key proves it's the same drive, and
+  the server keeps your account's key sealed so that only the drive opens it. The first time, the dialog makes an
+  account for the drive (named `drive-…`, or as you say; the drive's password signs in to it on the web too) or links
+  the drive to an account you have there. The server's address is kept in the vault, so the next sync is one click.
 - **On the drive** the passwords are one encrypted item, `xe-vault/com.acidtumbleweed.xevault/passwords.xev`, and
   each file is one more beside it, `file-<id>.xev`: XChaCha20-Poly1305 with the vault's key, written whole to a
   temporary name and renamed, so a drive pulled out at the wrong moment leaves the old copy, never half a new one.
@@ -65,13 +73,17 @@ The same vault can live on a web host and be opened from a browser on any device
 window, and the same rule that nothing leaves the browser in the clear. The password is stretched in the browser,
 the key opened there, every item encrypted there; the server keeps encrypted files and a one-way hash to recognise
 you at sign-in, and can't open a vault. Accounts are made on the sign-in page, with an invite code from the server's
-admin unless the server is set open. [web/README.md](web/README.md) has what the server knows and doesn't, and the
-steps to put it on Hostinger or any PHP host (clone outside the web root, `composer install --no-dev && composer
-build`, `php web/bin/xevault setup`, `docroot`, `invite`).
+admin unless the server is set open. On a phone, plug the drive in and **Sign in with a drive**: pick its
+`xe-vault/vault.json` and type the drive's password, and the drive signs you in (the same key and sign-in as the
+desktop's sync); **Sync from the drive**, in the sidebar, then brings what's newer on the drive into the account
+(pick the drive's items; a phone can read the drive, not write it, so the other direction is the desktop app's).
+Settings shows the drives that open the account and lets you name an account made for a drive.
+[web/README.md](web/README.md) has what the server knows and doesn't, and the steps to put it on Hostinger or any
+PHP host (clone outside the web root, `composer install --no-dev && composer build`, `php web/bin/xevault setup`,
+`docroot`, `invite`).
 
 What it doesn't do yet: import and export of the passwords themselves, several vaults at once, filling passwords into
-a browser, looking at a file inside the window, copying between a drive and the web from inside the app (an account's
-folder on the server is a drive vault, so a copy by hand works today).
+a browser, looking at a file inside the window, syncing by itself (every sync is a click).
 
 ## Working on it
 
@@ -116,12 +128,13 @@ file (`.github/workflows/release.yml`, `bin/release.sh`).
 | `public/index.php` | The front controller: `/api` for the page (files only), the page itself. |
 | `src/Items.php` | The file store: a vault's head and this app's items on a drive, checked for shape, written whole; stale writes refused. |
 | `lib/Vault.php`, `lib/Clock.php` | xe-agent's drive vault (a copy) and the one bit of its clock it needs. |
-| `public/js/format.js`, `document.js` | The vault's format in libsodium.js, and the passwords document with its rules: the shared core. |
-| `public/js/store.js`, `backend.js`, `backend-web.js` | The vault as the page uses it (the key in memory, every change sealed here), and the calls to PHP on this computer or to a web server. |
+| `public/js/format.js`, `document.js` | The vault's format in libsodium.js, and the passwords document with its rules (and `merge`: two copies made one, the newer record winning): the shared core. |
+| `public/js/store.js`, `backend.js`, `backend-web.js` | The vault as the page uses it (the key in memory, every change sealed here), and the calls to PHP on this computer or to a web server (this page's own, or another one the desktop syncs with). |
+| `public/js/device.js`, `sync.js` | A drive's identity for a web server (a signing key from its vault key; the account's key sealed for it), and the sync of two sides (a drive, an account; files across, documents merged). |
 | `pages/index.html`, `pages/web.html`, `components/` | The two pages (the drives' lock screen, the web's sign-in) around the one window (`vault-app.html`); phpxe templates → `build/`. |
-| `public/js/app.js`, `vault.js`, `web.js`, `admin.js`, `public/app.css` | The window: categories, passwords, files (adding, dropping, saving a copy), the copy-to-another-drive dialog, locking by itself; the desktop's and the web's lock screens; the web admin's Server panel. |
+| `public/js/app.js`, `vault.js`, `web.js`, `admin.js`, `public/app.css` | The window: categories, passwords, files (adding, dropping, saving a copy), the copy-to-another-drive dialog, locking by itself; the desktop's lock screen and its Sync with the web; the web's sign-in (a name, or a drive), Sync from the drive and the account's settings; the web admin's Server panel. |
 | `web/` | The web server: front controller, accounts, sessions, limits, the admin's commands, its README. |
 | `phpxe-web.json` | The web side declared for the tools (xe-developer's Serve): its docroot, front controller, environment, one-time setup and the admin's commands. |
 | `public/vendor/` | libsodium.js (the sumo build), vendored. |
-| `tests/run.php`, `tests/web.php`, `tests/js/` | The tests: PHP (the store, the routes, the web server) and JavaScript (format, document, PHP ↔ JS). |
+| `tests/run.php`, `tests/web.php`, `tests/js/` | The tests: PHP (the store, the routes, the web server: accounts, the admin, drives, token mode) and JavaScript (format, document and its merge, a drive's identity, PHP ↔ JS). |
 | `bin/release.sh`, `bin/vendor-sodium.sh`, `.github/workflows/` | Releases, updating libsodium.js, and the pull request that follows a new phpxe. |

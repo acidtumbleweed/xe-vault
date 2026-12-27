@@ -5,14 +5,19 @@ namespace XeVault\Web;
 use XeAgent\Clock;
 
 /**
- * Who's signed in: a random token in a cookie the page can't read (HttpOnly, Secure, SameSite=Strict, __Host- behind
- * HTTPS), a file named by the token's hash with the account and the times. A session ends after `session_idle`
- * minutes without a request, after `session_max` hours whatever happens, when the page locks (/api/logout), when the
- * password changes (every other session), or when the admin removes the account. A session alone opens nothing: the
- * key is in the page, and only while it's open.
+ * Who's signed in: a random token, a file named by the token's hash with the account and the times. The page on this
+ * site gets the token in a cookie it can't read (HttpOnly, Secure, SameSite=Strict, __Host- behind HTTPS); an app on
+ * another origin (the desktop app syncing a drive with this server) gets it in the answer and sends it back in the
+ * header X-Xe-Vault-Token, and for such a request the cookie counts for nothing (`$tokenOnly`), so another site can
+ * never act on a cookie. A session ends after `session_idle` minutes without a request, after `session_max` hours
+ * whatever happens, when the page locks (/api/logout), when the password changes (every other session), or when the
+ * admin removes the account. A session alone opens nothing: the key is in the page, and only while it's open.
  */
 final class Sessions
 {
+    public const HEADER = 'HTTP_X_XE_VAULT_TOKEN';
+    /** Set by the front controller for a request from another origin: the cookie is ignored, and Start() sets none. */
+    public static bool $tokenOnly = false;
     private static ?array $current = null;
     private static bool $looked = false;
 
@@ -21,16 +26,18 @@ final class Sessions
         return Config::Get()['https'] ? '__Host-xv' : 'xv';
     }
 
-    /** A new session for an account; the cookie goes out. Old sessions past their time are swept. */
-    public static function Start(string $accountId): void
+    /** A new session for an account: the token, which goes out in the cookie too (unless $tokenOnly). Old sessions past their time are swept. */
+    public static function Start(string $accountId): string
     {
         self::Sweep();
         $token = bin2hex(random_bytes(32));
         $now = Clock::Now();
         self::Write(self::File($token), json_encode(['account' => $accountId, 'created' => $now, 'seen' => $now]));
-        self::SetCookie($token, 0);
-        self::$current = ['account' => $accountId, 'created' => $now, 'seen' => $now, 'token' => $token];
+        if (!self::$tokenOnly)
+            self::SetCookie($token, 0);
+        self::$current = ['account' => $accountId, 'created' => $now, 'seen' => $now, 'token' => $token, 'header' => self::$tokenOnly];
         self::$looked = true;
+        return $token;
     }
 
     /** The signed-in account's id, or null. The session's `seen` moves on (written once a minute at most). */
@@ -39,7 +46,7 @@ final class Sessions
         if (self::$looked)
             return self::$current['account'] ?? null;
         self::$looked = true;
-        $token = (string)($_COOKIE[self::Cookie()] ?? '');
+        [$token, $header] = self::Given();
         if (!preg_match('~^[0-9a-f]{64}$~', $token))
             return null;
         $file = self::File($token);
@@ -55,19 +62,29 @@ final class Sessions
             $s['seen'] = Clock::Now();
             self::Write($file, json_encode($s));
         }
-        self::$current = $s + ['token' => $token];
+        self::$current = $s + ['token' => $token, 'header' => $header];
         return $s['account'];
     }
 
     /** This session ends; the cookie is cleared. */
     public static function End(): void
     {
-        $token = (string)($_COOKIE[self::Cookie()] ?? '');
+        [$token, $header] = self::Given();
         if (preg_match('~^[0-9a-f]{64}$~', $token))
             @unlink(self::File($token));
-        self::SetCookie('', 1);
+        if (!$header && !self::$tokenOnly)
+            self::SetCookie('', 1);
         self::$current = null;
         self::$looked = true;
+    }
+
+    /** The token this request carries: [token, from the header?]. The header first; the cookie only for the page on this site. */
+    private static function Given(): array
+    {
+        $h = (string)($_SERVER[self::HEADER] ?? '');
+        if ($h !== '')
+            return [$h, true];
+        return [self::$tokenOnly ? '' : (string)($_COOKIE[self::Cookie()] ?? ''), false];
     }
 
     /** Every session of an account ends, except this one when $keepThis. */

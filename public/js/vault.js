@@ -1,11 +1,18 @@
 // xe-vault's page in the desktop app (and on php -S): the lock screen lists the drives plugged in and takes the
 // vault's password; app.js is the window once it's open. The files live on the drive, through public/index.php
-// (backend.js); the key lives here, in the page (store.js).
+// (backend.js); the key lives here, in the page (store.js). "Sync with the web" makes the drive and an account on an
+// xe-vault web server the same, both ways (sync.js): the drive signs in there with the key device.js makes from its
+// vault key (backend-web.js against that server, a token instead of a cookie), the first time making an account for
+// the drive or linking it to one the person has.
 
 import { store } from './store.js';
 import { backend } from './backend.js';
-import { MIN_PASSWORD } from './format.js';
-import { ui, state, qs, qsa, h } from './app.js';
+import { webBackend } from './backend-web.js';
+import * as fmt from './format.js';
+import * as dev from './device.js';
+import { sync, said, backendSide } from './sync.js';
+import { ui, state, qs, qsa, h, toast } from './app.js';
+const { MIN_PASSWORD } = fmt;
 
 store.backend = backend;
 let drivesSeen = '';
@@ -84,8 +91,161 @@ qs('[data-unlock]').addEventListener('submit', async (e) => {
   }
 });
 
+// region sync with the web
+
+const syncForm = qs('[data-sync-web-form]');
+const syncErr = qs('[data-sync-web-error]');
+const tick = () => new Promise((r) => setTimeout(r, 30));
+const memzero = (b) => { if (b) fmt.sodium.memzero(b); };
+/** The server signed in to with this drive, while the vault is open: {url, host, backend, key (the account's), who}. */
+let web = null;
+/** The server found not to know this drive: what the first use needs, until done or the dialog closes: {url, host, backend, device, signup}. */
+let first = null;
+
+function drawSyncWeb() {
+  qs('[data-sync-web-first]').hidden = !first;
+  qs('[data-sync-url]').disabled = !!first || !!web;
+  const make = first && qs('input[name=first]:checked', syncForm)?.value !== 'link' && first.signup !== 'off';
+  qs('[data-sync-web-make-choice]').hidden = !!first && first.signup === 'off';
+  if (first && first.signup === 'off') qs('input[name=first][value=link]', syncForm).checked = true;
+  qs('[data-sync-web-make]').hidden = !first || !make;
+  qs('[data-sync-web-link]').hidden = !first || make;
+  qs('[data-sync-web-code-field]').hidden = first?.signup !== 'invite';
+  qs('[data-sync-web-go]').textContent = !first ? (web ? 'Sync again' : 'Sync') : make ? 'Make the account and sync' : 'Link the drive and sync';
+  if (first) {
+    qs('[data-sync-web-first-note]').textContent = `This drive opens no account on ${first.host} yet.`
+      + (first.signup === 'off' ? ' The server isn\'t taking new accounts, so link the drive to one you have there.' : first.signup === 'invite' ? ' An account can be made for it with an invite code from that server\'s admin, or it can be linked to one you have there.' : ' An account can be made for it, or it can be linked to one you have there.');
+  }
+}
+qs('[data-sync-web]').addEventListener('click', () => {
+  syncForm.reset();
+  syncErr.textContent = '';
+  qs('[data-sync-web-summary]').hidden = true;
+  qs('[data-sync-url]').value = web?.url ?? state.data.sync?.url ?? '';
+  forgetFirst();
+  drawSyncWeb();
+  qs('[data-sync-web-dialog]').hidden = false;
+  (web ? qs('[data-sync-web-go]') : qs('[data-sync-url]')).focus();
+});
+syncForm.addEventListener('change', (e) => { if (e.target.name === 'first') drawSyncWeb(); });
+function forgetFirst() {
+  if (!first) return;
+  first.device.forget();
+  first = null;
+}
+function forgetWeb() {
+  if (!web) return;
+  web.backend.logout();
+  memzero(web.key);
+  web = null;
+}
+/** The server's URL as typed: https (http on this computer only), no path. */
+function serverOf(text) {
+  let u;
+  try { u = new URL(/^[a-z]+:\/\//i.test(text) ? text : `https://${text}`); } catch { throw new Error('Type the server\'s address, like https://vault.example.com.'); }
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && /^(127\.0\.0\.1|localhost|\[::1\])$/.test(u.hostname))) throw new Error('The server is reached over https (http only for one on this computer).');
+  if (u.username || u.password) throw new Error('No name or password in the address: the drive signs in.');
+  return { url: `${u.protocol}//${u.host}`, host: u.host.toLowerCase() };
+}
+/** The drive's answer to a fresh challenge from that server. */
+const signed = async (b, device, host) => device.sign(dev.challengeText(host, await b.device.challenge(device.pub)));
+
+syncForm.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  syncErr.textContent = '';
+  qs('[data-sync-web-summary]').hidden = true;
+  const mode = first ? (qs('input[name=first]:checked', syncForm)?.value === 'link' || first.signup === 'off' ? 'link' : 'make') : web ? 'again' : 'login';
+  if (mode === 'make' && first.signup === 'invite' && syncForm.code.value.trim() === '') { syncErr.textContent = 'Type the invite code you were given.'; syncForm.code.focus(); return; }
+  if (mode === 'make' && syncForm.drivepw.value === '') { syncErr.textContent = 'Type the drive\'s password once more.'; syncForm.drivepw.focus(); return; }
+  if (mode === 'link' && syncForm.name.value.trim() === '') { syncErr.textContent = 'Type the account\'s name.'; syncForm.name.focus(); return; }
+  if (mode === 'link' && syncForm.webpw.value === '') { syncErr.textContent = 'Type the account\'s password.'; syncForm.webpw.focus(); return; }
+  ui.busy(syncForm, true, mode === 'login' || mode === 'again' ? 'Signing in with the drive…' : mode === 'make' ? 'Making the account…' : 'Signing in… a strong password takes a moment.');
+  let pw = null;
+  try {
+    await fmt.ready;
+    if (mode === 'login') {
+      const { url, host } = serverOf(syncForm.url.value.trim());
+      const b = webBackend(url);
+      const device = dev.deviceOf(store.key);
+      let who;
+      try { who = await b.device.login(device.pub, await signed(b, device, host)); } catch (e) {
+        device.forget();
+        throw e;
+      }
+      if (who.unknown) {
+        let signup = 'invite';
+        try { signup = (await b.me()).signup ?? 'invite'; } catch { /* a guess; the server says when a code is needed */ }
+        first = { url, host, backend: b, device, signup };
+        ui.busy(syncForm, false);
+        drawSyncWeb();
+        qs('input[name=account]', syncForm).focus();
+        return;
+      }
+      const key = dev.openKey(who, store.key);
+      device.forget();
+      web = { url, host, backend: b, key, who };
+    } else if (mode === 'make') {
+      const { url, host, backend: b, device, signup } = first;
+      // The account's vault is this drive's: its head, the sign-in secret from the drive's password (typed once more, here: the page holds the key, not the password), the key sealed for the drive.
+      const head = await backend.head(state.drive);
+      await tick();
+      pw = fmt.stretch(syncForm.drivepw.value, head);
+      let opens = false;
+      try { opens = fmt.openVaultWith(head, pw).every((v, i) => v === store.key[i]); } catch { /* not the password */ }
+      if (!opens) throw new Error('That isn\'t this drive\'s password.');
+      const sealed = dev.sealKey(store.key, store.key);
+      const who = await b.device.join({ pub: device.pub, sig: await signed(b, device, host), name: syncForm.account.value.trim(), code: signup === 'invite' ? syncForm.code.value.trim() : '',
+        head, secret: fmt.loginSecret(pw), box: sealed.box, nonce: sealed.nonce, device: state.place.name });
+      device.forget();
+      first = null;
+      web = { url, host, backend: b, key: new Uint8Array(store.key), who };
+      toast(`An account called ${who.name} is made for this drive on ${host}.`);
+    } else if (mode === 'link') {
+      const { url, host, backend: b, device } = first;
+      const name = syncForm.name.value.trim();
+      const k = await b.kdf(name);
+      await tick();
+      pw = fmt.stretch(syncForm.webpw.value, fmt.hex.to(k.salt), Number(k.ops), Number(k.mem));
+      const who = await b.login(name, fmt.loginSecret(pw));
+      const head = await b.head();
+      if (!head) throw new Error('That account has no vault yet.');
+      const key = fmt.openVaultWith(head, pw);
+      const sealed = dev.sealKey(key, store.key);
+      await b.devices.add({ pub: device.pub, sig: await signed(b, device, host), box: sealed.box, nonce: sealed.nonce, device: state.place.name });
+      device.forget();
+      first = null;
+      web = { url, host, backend: b, key, who };
+      toast(`This drive is linked to ${who.name} on ${host}: from now on it signs in there on its own.`);
+    }
+    syncForm.reset();
+    drawSyncWeb();
+    qs('[data-sync-url]').value = web.url;
+    // The server's address goes in the document, so the drive remembers it (and the copy on the web does too).
+    if (state.data.sync?.url !== web.url) ui.apply(await store.save({ ...store.data, sync: { url: web.url } }));
+    const r = await sync(backendSide('the drive', backend, state.drive, store.key), backendSide(web.host, web.backend, 'web', web.key), (text) => ui.busy(syncForm, true, text));
+    store.data = r.data;
+    store.saved = r.a.saved;
+    ui.apply({ data: r.data, saved: r.a.saved });
+    const words = [said(r.a, 'the drive'), said(r.b, web.host)].filter(Boolean).join(' ');
+    ui.busy(syncForm, false);
+    qs('[data-sync-web-summary]').textContent = `Done: the drive and ${web.who.name} on ${web.host} are the same now. ${words || 'Nothing had changed on either side.'}`;
+    qs('[data-sync-web-summary]').hidden = false;
+    toast(words ? `Synced with ${web.host}. ${words}` : `Synced with ${web.host}: nothing had changed.`);
+  } catch (e) {
+    ui.busy(syncForm, false);
+    drawSyncWeb();
+    syncErr.textContent = e.message;
+    if (e.status === 401) forgetWeb();
+  } finally {
+    memzero(pw);
+  }
+});
+// endregion
+
 ui.onlock = () => {
   drivesSeen = '';
+  forgetWeb();
+  forgetFirst();
   drawDrives();
   setTimeout(() => qs('[data-pw]')?.focus(), 50);
 };

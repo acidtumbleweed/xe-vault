@@ -323,10 +323,45 @@ final class Accounts
             if (!is_array($a))
                 continue;
             [$bytes, $items] = self::Usage($a['id']);
-            $out[] = ['name' => $a['name'], 'created' => $a['created'], 'seen' => $a['seen'] ?? '', 'bytes' => $bytes, 'items' => $items, 'admin' => $a['id'] === $admin];
+            $out[] = ['name' => $a['name'], 'created' => $a['created'], 'seen' => $a['seen'] ?? '', 'bytes' => $bytes, 'items' => $items, 'admin' => $a['id'] === $admin,
+                'drives' => count(Devices::OfAccount($a['id']))];
         }
         usort($out, fn($x, $y) => strcmp($x['name'], $y['name']));
         return $out;
+    }
+
+    /** The account signed in (with a drive): its `seen` moves on. */
+    public static function Touch(array $a): void
+    {
+        $a['seen'] = gmdate('Y-m-d\TH:i:s\Z', Clock::Now());
+        self::Write(self::Root($a['id']) . '/account.json', json_encode($a, JSON_PRETTY_PRINT) . "\n");
+    }
+
+    /** A new name for an account (a drive's generic name made a person's): the names index moves; the id, the vault and the sessions stay. */
+    public static function Rename(array $a, string $name): array
+    {
+        $name = self::CheckName($name);
+        if ($name === $a['name'])
+            return $a;
+        $names = Config::Dir('names');
+        $fh = @fopen("$names/$name", 'x');
+        if ($fh === false)
+            throw new \InvalidArgumentException("The name $name is taken: choose another.");
+        fwrite($fh, $a['id']);
+        fclose($fh);
+        $was = $a['name'];
+        $a['name'] = $name;
+        try
+        {
+            self::Write(self::Root($a['id']) . '/account.json', json_encode($a, JSON_PRETTY_PRINT) . "\n");
+        }
+        catch (\Throwable $e)
+        {
+            @unlink("$names/$name");
+            throw $e;
+        }
+        @unlink("$names/$was");
+        return $a;
     }
 
     /** An account and everything in it, gone (the admin, on request). */
@@ -334,6 +369,7 @@ final class Accounts
     {
         $a = self::ByName($name) ?? throw new \InvalidArgumentException("There's no account called $name.");
         Sessions::EndAll($a['id']);
+        Devices::RemoveAll($a['id']);
         if (Admin::Is($a['id']))
             Admin::Clear();
         @unlink(Config::Dir('names') . "/{$a['name']}");

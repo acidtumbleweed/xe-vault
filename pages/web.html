@@ -13,9 +13,60 @@
             <div class="buttons"><span class="grow small muted" data-busy></span><button type="submit" class="primary" data-go>Sign in</button></div>
         </form>
         <p class="small muted lock-note" data-switch hidden><button type="button" class="link" data-toggle>New here? Create an account</button></p>
+        <p class="small muted lock-note" data-drive-switch><button type="button" class="link" data-drive-toggle>💾 Sign in with a drive instead</button></p>
+        <!-- The drive as the way in (js/device.js): vault.json picked from the drive plugged into this phone or computer, its password; the first time, an account for it or a link to one. -->
+        <form class="unlock" data-drive-form hidden autocomplete="off">
+            <div class="picked"><button type="button" data-drive-pick>Pick vault.json on the drive…</button><span class="small muted" data-drive-file-name>In the drive's xe-vault folder.</span></div>
+            <label class="field" data-drive-pw-field>The drive's password <input type="password" name="password" autocomplete="current-password" spellcheck="false" data-drive-pw></label>
+            <div class="first-use" data-drive-first hidden>
+                <p class="small" data-drive-first-note></p>
+                <fieldset class="server-rule">
+                    <legend>What to do</legend>
+                    <label data-drive-make-choice><input type="radio" name="first" value="make" checked> Make an account for this drive</label>
+                    <label><input type="radio" name="first" value="link"> Link it to an account I have here</label>
+                </fieldset>
+                <div class="first-fields" data-drive-make>
+                    <label class="field">A name for the account (or leave it: one is made up) <input name="account" maxlength="40" autocapitalize="none" spellcheck="false" autocomplete="off"></label>
+                    <label class="field" data-drive-code-field hidden>Invite code <input name="code" maxlength="64" autocapitalize="none" spellcheck="false" autocomplete="off"></label>
+                    <p class="small muted">The account's vault is this drive's: the same key, so the drive's name and password sign in to it too.</p>
+                </div>
+                <div class="first-fields" data-drive-link hidden>
+                    <label class="field">Your account's name <input name="name" maxlength="40" autocapitalize="none" spellcheck="false" autocomplete="username"></label>
+                    <label class="field">Its password <input type="password" name="webpw" spellcheck="false" autocomplete="current-password"></label>
+                    <p class="small muted">Once, here: the account's key is sealed for this drive and kept by the server, which can't open it. After that the drive signs in on its own.</p>
+                </div>
+            </div>
+            <p class="small bad-text" data-drive-error></p>
+            <div class="buttons"><button type="button" class="link" data-drive-back>Back</button><span class="grow small muted" data-busy></span><button type="submit" class="primary" data-drive-go>Sign in</button></div>
+        </form>
+        <input type="file" hidden data-drive-file accept=".json,application/json" aria-hidden="true" tabindex="-1">
         <p class="small muted lock-note" data-note hidden></p>
     </div>
 </div>
+
+<!-- Sync from the drive (js/web.js, js/sync.js): the drive's items, handed to the page, merged into this account; the drive itself isn't written from here. -->
+<div class="modal" data-sync-dialog hidden>
+    <form class="dialog narrow" role="dialog" aria-modal="true" aria-labelledby="sync-title" data-sync-form autocomplete="off">
+        <header>
+            <h2 id="sync-title">Sync from the drive</h2>
+            <button type="button" class="close" data-close aria-label="Close">✕</button>
+        </header>
+        <div class="dialog-body">
+            <p class="small muted">What's newer on the drive comes into this account, record by record: a password edited there, a file added there. What was deleted on either side stays deleted. The drive isn't changed from here (the desktop app syncs both ways).</p>
+            <p class="small muted">Plug the drive in and pick everything in its <code>xe-vault/com.acidtumbleweed.xevault</code> folder (passwords.xev and the file-….xev)<span data-sync-need-head>, and <code>xe-vault/vault.json</code> as well, to open them</span>. You can pick in more than one go.</p>
+            <div class="picked"><button type="button" data-sync-pick>Pick files…</button><span class="small muted" data-sync-picked>Nothing picked yet.</span></div>
+            <label class="field" data-sync-pw-field>The drive's password <input type="password" name="password" autocomplete="off" spellcheck="false"></label>
+            <p class="small summary" data-sync-summary hidden></p>
+        </div>
+        <footer>
+            <span class="small bad-text" data-sync-error></span>
+            <span class="small muted" data-busy></span>
+            <button type="button" data-close>Cancel</button>
+            <button type="submit" class="primary" data-sync-go disabled>Sync</button>
+        </footer>
+    </form>
+</div>
+<input type="file" multiple hidden data-sync-files aria-hidden="true" tabindex="-1">
 
 <vault-app />
 

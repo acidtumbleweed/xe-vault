@@ -34,9 +34,12 @@ no npm (Node is needed only to run the JS tests).
   (`Admin::Claim`, an exclusive create); signed in, the admin's `/api/me` says `admin: true`, web.js shows the
   🛠 Server button and `admin.js` the Server panel: the sign-up rule (`Config::Write` rewrites the config file),
   invites, the accounts, a removal that isn't the admin's own; the `/api/admin/*` routes answer the admin alone),
-  `Sessions.php`
+  `Devices.php` (a drive as the way in, below), `Sessions.php`
   (HttpOnly Secure SameSite=Strict `__Host-` cookie, idle 30 min / 12 h, ended on lock and, for other devices, on a
-  password change), `Limits.php` (five free misses, then 1, 2, 4… 60 minutes, per name and per address; `Wait` →
+  password change; **token mode** for the desktop app's window, another origin: a request with the header
+  `X-Xe-Vault-Token`, or whose Origin is `http://127.0.0.1|localhost[:port]`, ignores the cookie (`Sessions::$tokenOnly`),
+  gets `{token}` from a sign-in instead of a cookie, CORS for that origin (and an OPTIONS preflight), and 403 for
+  `/api/head/put`, `/api/account/rename` and `/api/admin*`; any other origin is refused as before), `Limits.php` (five free misses, then 1, 2, 4… 60 minutes, per name and per address; `Wait` →
   429), `Config.php` (web/config.php, never committed; `XEVAULT_WEB_CONFIG` for tests; the data folder must be
   outside the web root). The front controller, the CLI and tests/web.php load `web/autoload.php`: Composer's
   autoloader, and a fallback for `XeVault\Web\` when vendor/ was dumped before web/src existed (a pull without
@@ -62,8 +65,14 @@ no npm (Node is needed only to run the JS tests).
   the page's CSP needs `'wasm-unsafe-eval'` for it. xe-agent's own window lists this app's items on the drive under
   its folder `com.acidtumbleweed.xevault` (`document.js` APP, `Items::APP`) and can delete them there.
 - **One item for the passwords, one per file** (`document.js`, `store.js`): `xe-vault/com.acidtumbleweed.xevault/passwords.xev` holds
-  the whole JSON document {format, categories, entries, files}, because an item's clear facts (label, date, size) are
-  readable without the password: one item named "Passwords" says nothing about the accounts. Each file is an item
+  the whole JSON document {format, categories, entries, files, removed, sync?}, because an item's clear facts (label, date, size) are
+  readable without the password: one item named "Passwords" says nothing about the accounts. Every record carries
+  `updated` (categories too); `removed` is the tombstones ({entries: {id: when}, files, categories}, kept a year,
+  MAX_REMOVED), written by every delete (a record put again is a new id, never the old one back); `sync.url` is the
+  web server the drive syncs with. `merge(a, b)` is the sync's heart: per id the newer `updated` wins, a tombstone
+  wins over an older change and loses to a newer one, same-named categories become one (the smaller id), the same
+  answer whichever side is `a`, plus the file plan each side needs ({add, remove} ids); `diff(before, after)` counts
+  the changes for the person. A document from before tombstones reads as having none. Each file is an item
   `file-<id>.xev` with the plain label "File" (a JSON line {format, name, type, size}, a newline, the bytes), and its
   line in the document's `files` (name, size, type, notes, category, dates). Every change is a pure document
   function (`putEntry`, `deleteCategory`, …: a new document back, the old untouched) and then `store.save()`, which
@@ -84,6 +93,31 @@ no npm (Node is needed only to run the JS tests).
   one drive and sealed again with the other vault's key (opened with its password, or made with a new one; held in
   the page only for the copy, then zeroed), written with `was` null (over whatever is there), then file items only
   on the other drive are removed, so the other drive ends up the same; other apps' items there stay.
+- **A drive as the way in, and sync** (`device.js`, `sync.js`, `web/src/Devices.php`): `deviceOf(key)` is the drive's
+  identity for a server, a signing key pair from `generichash('xe-vault device v1', vaultKey)` (so a copy of the
+  drive is the same device, and nothing is written to the drive or stored on the phone); it signs
+  `challengeText(host, challenge)` (one-time, per public key, two minutes, consumed on the first try, capped at
+  `MAX_WAITING` waiting so the folder can't be flooded), and PHP verifies with `sodium_crypto_sign_verify_detached`
+  (tests/js/device.test.mjs has PHP verify a JS signature). The server keeps per drive `{pub, account, box, nonce,
+  name, added, seen}`: the account's vault key sealed by `sealKey(accountKey, driveKey)` (a secretbox under
+  `generichash('xe-vault device box v1', driveKey)`), opened on the page by `openKey`. Routes: `/api/device/challenge`,
+  `/api/device/login` ({name, admin, box, nonce}, or `{unknown: true}`, a 200, when the drive opens nothing yet),
+  `/api/device/join` (an account for the drive: `Accounts::Join` with the drive's own head and sign-in secret, so
+  name + drive password also sign in; named `drive-<10 hex>` unless named; the sign-up rule and invites hold;
+  `Admin::Claim` too), and, signed in, `/api/devices` (list), `/api/devices/add` (link: signature + sealed key; one
+  drive opens one account), `/api/devices/remove`, `/api/account/rename` (`Accounts::Rename`: the names index moves,
+  the id stays). On the web page (web.js): "Sign in with a drive" (a hidden file input for vault.json, the drive's
+  password → `openDrive`; unknown → make or link, in the card; the drive key is kept in `drive` while unlocked and
+  zeroed at lock), "Sync from the drive" (`filesSide` over picked .xev files, read-only: `sync()` merges into the
+  account; vault.json + password when the drive isn't the one signed in with), Settings' account section (rename,
+  the drives). In the desktop app (vault.js): "Sync with the web" (`webBackend(url)` from backend-web.js, a
+  `client(base)` from http.js whose 401 doesn't lock this page; `serverOf` allows https, or http on 127.0.0.1 only;
+  the first time make (the drive's password typed once more for the account's sign-in secret) or link; `sync()` with
+  both sides writable; `sync.url` saved in the document first; the desktop CSP's connect-src allows `https:` and
+  local http). `sync(a, b, progress)`: reads both documents (a file line whose item is missing stays out), `merge`,
+  carries files across (as they are when the keys are one, else unsealed and sealed again), deletes the planned
+  ones, writes each writable side's document with the `saved` it read (a 409 = run it again), and answers
+  {data, a: {saved, diff, files}, b}; `said(r.a, where)` is the sentence.
 - **The key lives in the page, as bytes.** `store.unlock()` stretches the password (Argon2id, a moment, on the main
   thread after a tick so the "a moment" draws) and opens the key from vault.json; `store.lock()` zeroes it (the
   button, Ctrl+L, idling, the drive gone, the page unloading). PHP keeps nothing between requests and sees no key
@@ -101,16 +135,19 @@ no npm (Node is needed only to run the JS tests).
   the lock screen to list them and, unlocked, to lock when its drive is gone. Outside phpxe-desktop
   `XEVAULT_DRIVES=<folder>` makes each folder in `<folder>/run/media/you/` a drive (tests, Playwright).
 - Tests (must stay green): `composer test` = tests/run.php (the file store on fake drives, the routes on php -S)
-  then `node --test tests/js/*.test.mjs` (format, document, and compat: PHP's Vault and the JS open each other's
-  vaults and items, Argon2id at its cheapest; compat skips with a note when php is missing). Browser checks: README
+  then `node --test tests/js/*.test.mjs` (format, document and its merge, device, and compat: PHP's Vault and the JS open each other's
+  vaults and items, Argon2id at its cheapest; compat and device's PHP half skip with a note when php is missing). Browser checks: README
   "Working on it" + Playwright (two fake drives; seed through `import('/js/store.js')`, the page's own instance,
   never through PHP; a drop is a dispatched `drop` event with a DataTransfer; a download is Playwright's download
   event; a stale save is a second page on the same drive; the web: php -S web/public/index.php with a config made
   by `xevault setup --http --signup=open --first-admin`, the first account the admin, its Server panel, an invite
-  from it, joining through /join/<token>, a phone viewport too; `setup`'s terminal prompt on a pty). Releases
+  from it, joining through /join/<token>, a phone viewport too; `setup`'s terminal prompt on a pty; the sync: the
+  desktop page on `php -S -t public public/index.php` with fake drives and the web page together, "Sync with the
+  web" making an account for the drive, the phone signing in with `setInputFiles` of the drive's vault.json, both
+  sides edited, the merge, "Sync from the drive" with the items picked, linking a second drive to a named account).
+  Releases
   as xe-agent's: tag `v<version>` = phpxe-desktop.json's version; signed with PHPXE_SIGNING_KEY, packed (bin/,
   tests/ and web/ are excluded: the web is deployed from the repository, web/README.md).
 - Next (not built): a mobile pass on app.css (the window is usable on a phone but laid out for a desktop), a PWA
-  manifest, "Copy to the web" / "Copy from the web" in the desktop app (an account's folder is a drive vault, so
-  it's the copy dialog with a web target), and a second factor for sign-in. Keep the core (format, document, store)
-  free of anything that is a drive's or a server's.
+  manifest, a sync that runs by itself (every sync is a click), and a second factor for sign-in. Keep the core
+  (format, document, store, sync) free of anything that is a drive's or a server's.

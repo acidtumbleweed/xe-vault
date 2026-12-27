@@ -66,7 +66,8 @@ if ($method === 'GET')
     }
     header('Cache-Control: no-store');
     // 'wasm-unsafe-eval' lets libsodium's WebAssembly (public/vendor) compile; nothing inline, nothing from elsewhere.
-    header('Content-Security-Policy: default-src \'self\'; img-src \'self\' data:; style-src \'self\'; script-src \'self\' \'wasm-unsafe-eval\'; connect-src \'self\'; form-action \'none\'; frame-ancestors \'none\'');
+    // connect-src: this PHP, and the web server the person syncs the drive with (https; http on this computer, for one being worked on).
+    header('Content-Security-Policy: default-src \'self\'; img-src \'self\' data:; style-src \'self\'; script-src \'self\' \'wasm-unsafe-eval\'; connect-src \'self\' https: http://127.0.0.1:* http://localhost:*; form-action \'none\'; frame-ancestors \'none\'');
     header('Referrer-Policy: no-referrer');
     (new AssemblyLoader(dirname(__DIR__) . '/build', new PhpImporter()))->Context('index')->Execute();
     exit;

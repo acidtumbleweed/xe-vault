@@ -8,6 +8,8 @@
         <div class="side-foot">
             <button type="button" class="link" data-new-cat>＋ New category</button>
             <button type="button" data-copy title="Copy everything xe-vault keeps here onto another drive, for a backup">⇄ Copy to another drive</button>
+            <button type="button" data-sync-web data-drive-only hidden title="Make this drive and your account on an xe-vault web server the same, both ways">☁ Sync with the web</button>
+            <button type="button" data-sync-drive data-web-only hidden title="Bring what's newer on your drive into this account (plug the drive in, pick its files)">💾 Sync from the drive</button>
             <button type="button" data-server hidden title="This server's settings (the web, its admin only): who may make an account, invite codes, the accounts">🛠 Server</button>
             <div class="row2">
                 <button type="button" data-settings title="Settings">⚙ Settings</button>
@@ -148,6 +150,14 @@
                     <option value="0">Never</option>
                 </select>
             </label>
+            <form class="account" data-web-only hidden data-account-form autocomplete="off">
+                <h3>Your account</h3>
+                <label class="field">Name <input name="name" maxlength="40" autocapitalize="none" spellcheck="false" autocomplete="off" data-account-name></label>
+                <div class="buttons"><span class="grow small bad-text" data-account-error></span><button type="submit">Rename</button></div>
+                <h3>Drives that open it</h3>
+                <p class="small muted">A drive signs in to this account on its own (its password opens the drive; a key made from the drive's proves it to the server). One is linked from the sign-in page's "Sign in with a drive", or by the desktop app's "Sync with the web".</p>
+                <div class="devices" data-devices></div>
+            </form>
             <form class="change-pw" data-password-form autocomplete="off">
                 <h3>Change the vault's password</h3>
                 <p class="small muted" data-drive-only>The password opens this vault for every xe app that uses the drive vault. What's in it stays as it is.</p>

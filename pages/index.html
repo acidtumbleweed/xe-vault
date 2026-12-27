@@ -15,4 +15,44 @@
 </div>
 
 <vault-app />
+
+<!-- Sync with the web (js/vault.js, js/sync.js, js/device.js): this drive and an account on an xe-vault web server made the same, both ways. -->
+<div class="modal" data-sync-web-dialog hidden>
+    <form class="dialog narrow" role="dialog" aria-modal="true" aria-labelledby="sync-web-title" data-sync-web-form autocomplete="off">
+        <header>
+            <h2 id="sync-web-title">Sync with the web</h2>
+            <button type="button" class="close" data-close aria-label="Close">✕</button>
+        </header>
+        <div class="dialog-body">
+            <p class="small muted">The vault on this drive and your account on an xe-vault web server are made the same, both ways: record by record the newer version wins, what was deleted on one side goes from the other, and files go across sealed again. The drive proves itself to the server with a key made from its vault's; the server never sees your password or your key.</p>
+            <label class="field">The server <input name="url" placeholder="https://vault.example.com" inputmode="url" spellcheck="false" autocapitalize="none" data-sync-url></label>
+            <div class="first-use" data-sync-web-first hidden>
+                <p class="small" data-sync-web-first-note></p>
+                <fieldset class="server-rule">
+                    <legend>What to do</legend>
+                    <label data-sync-web-make-choice><input type="radio" name="first" value="make" checked> Make an account for this drive there</label>
+                    <label><input type="radio" name="first" value="link"> Link it to an account I have there</label>
+                </fieldset>
+                <div class="first-fields" data-sync-web-make>
+                    <label class="field">A name for the account (or leave it: one is made up) <input name="account" maxlength="40" autocapitalize="none" spellcheck="false"></label>
+                    <label class="field" data-sync-web-code-field hidden>Invite code <input name="code" maxlength="64" autocapitalize="none" spellcheck="false"></label>
+                    <label class="field">This drive's password, once more <input type="password" name="drivepw" spellcheck="false" autocomplete="off"></label>
+                    <p class="small muted">The account's vault is this drive's: the same key, so the account's name and this password sign in to it on the web too (that's why it's asked for here).</p>
+                </div>
+                <div class="first-fields" data-sync-web-link hidden>
+                    <label class="field">The account's name <input name="name" maxlength="40" autocapitalize="none" spellcheck="false"></label>
+                    <label class="field">Its password <input type="password" name="webpw" spellcheck="false"></label>
+                    <p class="small muted">Once: the account's key is sealed for this drive and kept by the server, which can't open it. After that the drive signs in on its own.</p>
+                </div>
+            </div>
+            <p class="small summary" data-sync-web-summary hidden></p>
+        </div>
+        <footer>
+            <span class="small bad-text" data-sync-web-error></span>
+            <span class="small muted" data-busy></span>
+            <button type="button" data-close>Close</button>
+            <button type="submit" class="primary" data-sync-web-go>Sync</button>
+        </footer>
+    </form>
+</div>
 </layout>

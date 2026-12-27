@@ -1,10 +1,17 @@
 // What xe-vault keeps in the vault, and the rules for it, in the page (the same rules on a drive, a web host or a
 // Pi: no server sees the document, only its sealed item). Under xe-vault's folder `com.acidtumbleweed.xevault/`:
 //
-//   passwords.xev   ONE item, label "Passwords", holding the whole document sealed: {format, categories: [{id, name}],
+//   passwords.xev   ONE item, label "Passwords", holding the whole document sealed: {format, categories: [{id, name, updated}],
 //                   entries: [{id, title, username, password, url, notes, category, created, updated}],
-//                   files: [{id, name, size, type, notes, category, added, updated}]}
+//                   files: [{id, name, size, type, notes, category, added, updated}],
+//                   removed: {entries: {id: when}, files: {…}, categories: {…}} (what was deleted, and when, for a year),
+//                   sync: {url}? (the web server this vault syncs with, when it does)}
 //   file-<id>.xev   one item per file put in, label "File": a JSON line {format, name, type, size}, a newline, the bytes
+//
+// Two copies of the vault (a drive and a web account) are made one by merge(): record by record the newer `updated`
+// wins, a deletion counts as a change at its time (the tombstones in `removed`), so what was deleted on one side
+// doesn't come back from the other, and what was edited later on the other side does come back. A file's bytes never
+// change for an id (a new file is a new id), so a file goes across whole when only one side has it.
 //
 // One item for all the passwords rather than one per password, and a plain label on every item, because an item's
 // clear facts (label, date, size) can be read without the password: this way nothing on the drive says what accounts
@@ -29,6 +36,10 @@ export const LIMITS = { title: 120, username: 200, password: 1000, url: 1000, no
 export const MAX_ENTRIES = 20000;
 export const MAX_CATEGORIES = 500;
 export const MAX_FILES = 2000;
+/** Deletions are remembered this long (so a sync doesn't bring them back), and this many at most. */
+export const KEEP_REMOVED_DAYS = 366;
+export const MAX_REMOVED = 5000;
+const KINDS = ['entries', 'files', 'categories'];
 /** A file's bytes at most: the vault's item limit, less the header line. */
 export const MAX_FILE = MAX_ITEM - 1024;
 /** Types by extension, for a file whose type nothing says. */
@@ -47,7 +58,7 @@ const fail = (m) => { throw new DocumentError(m); };
 
 // region the document as a whole
 
-export const blank = () => ({ categories: [], entries: [], files: [] });
+export const blank = () => ({ categories: [], entries: [], files: [], removed: { entries: {}, files: {}, categories: {} } });
 
 /** The document from the bytes of the passwords item; throws when it isn't one this xe-vault reads. */
 export function parse(bytes) {
@@ -65,11 +76,12 @@ export function serialize(data) {
 
 /** A document as read from the drive or built in the page, checked field by field (anything odd is dropped or cut). */
 export function clean(data) {
+  const now = clock.stamp();
   const categories = new Map();
   for (const c of Array.isArray(data?.categories) ? data.categories : []) {
     if (!c || typeof c !== 'object' || !idOk(c.id) || categories.has(c.id)) continue;
     const name = text(c.name, LIMITS.name);
-    if (name !== '') categories.set(c.id, { id: c.id, name });
+    if (name !== '') categories.set(c.id, { id: c.id, name, updated: when(c.updated) ?? now });
   }
   const cats = [...categories.values()];
   const entries = new Map();
@@ -82,7 +94,20 @@ export function clean(data) {
     if (!f || typeof f !== 'object' || !idOk(f.id) || files.has(f.id)) continue;
     try { files.set(f.id, cleanFile(f, f, cats)); } catch (x) { if (!(x instanceof DocumentError)) throw x; /* no name: reconcile() reads the item's own back in */ }
   }
-  return { categories: cats, entries: [...entries.values()], files: [...files.values()] };
+  // Tombstones: an id and a stamp each, not for a record that is here, not older than a year, the newest MAX_REMOVED.
+  const oldest = new Date(new Date(now).getTime() - KEEP_REMOVED_DAYS * 86400_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const removed = {};
+  const here = { entries, files, categories };
+  for (const kind of KINDS) {
+    const src = data?.removed?.[kind];
+    const list = Object.entries(src && typeof src === 'object' ? src : {}).filter(([id, at]) => idOk(id) && when(at) !== null && at >= oldest && !here[kind].has(id));
+    list.sort((x, y) => (x[1] < y[1] ? 1 : x[1] > y[1] ? -1 : 0));
+    removed[kind] = Object.fromEntries(list.slice(0, MAX_REMOVED).sort((x, y) => (x[0] < y[0] ? -1 : 1)));
+  }
+  const out = { categories: cats, entries: [...entries.values()], files: [...files.values()], removed };
+  const url = text(data?.sync?.url, 500);
+  if (url !== '') out.sync = { url };
+  return out;
 }
 
 /**
@@ -147,7 +172,7 @@ export function putEntry(data, input) {
 export function deleteEntry(data, id) {
   const left = data.entries.filter((e) => e.id !== id);
   if (left.length === data.entries.length) fail('There\'s no such password in the vault (was it deleted already?).');
-  return { ...data, entries: left };
+  return { ...data, entries: left, removed: remembered(data, 'entries', id) };
 }
 
 /** Adds a category (no id) or renames one. Returns {data, id}. */
@@ -157,11 +182,12 @@ export function putCategory(data, input) {
   if (name === '') fail('Give the category a name.');
   for (const c of data.categories)
     if (c.id !== id && c.name.toLowerCase() === name.toLowerCase()) fail(`There's a category called “${c.name}” already.`);
+  const updated = clock.stamp();
   if (data.categories.some((c) => c.id === id))
-    return { data: { ...data, categories: data.categories.map((c) => (c.id === id ? { ...c, name } : c)) }, id };
+    return { data: { ...data, categories: data.categories.map((c) => (c.id === id ? { ...c, name, updated } : c)) }, id };
   if (data.categories.length >= MAX_CATEGORIES) fail(`That's enough categories (${MAX_CATEGORIES}).`);
   id = newId();
-  return { data: { ...data, categories: [...data.categories, { id, name }] }, id };
+  return { data: { ...data, categories: [...data.categories, { id, name, updated }] }, id };
 }
 
 /** Removes a category; its passwords and files stay, with no category. */
@@ -169,7 +195,7 @@ export function deleteCategory(data, id) {
   const left = data.categories.filter((c) => c.id !== id);
   if (left.length === data.categories.length) fail('There\'s no such category.');
   const unset = (x) => (x.category === id ? { ...x, category: null } : x);
-  return { ...data, categories: left, entries: data.entries.map(unset), files: data.files.map(unset) };
+  return { ...data, categories: left, entries: data.entries.map(unset), files: data.files.map(unset), removed: remembered(data, 'categories', id) };
 }
 
 /**
@@ -194,7 +220,13 @@ export function putFile(data, input) {
 /** A file's line taken out (the page deletes its item first: the other way round, reconcile() would read it back in). */
 export function deleteFileLine(data, id) {
   fileLine(data, id);
-  return { ...data, files: data.files.filter((f) => f.id !== id) };
+  return { ...data, files: data.files.filter((f) => f.id !== id), removed: remembered(data, 'files', id) };
+}
+
+/** The tombstones with one more: `removed` as data has it, kind[id] = now. (A record added again is a new id, so none is ever taken back.) */
+function remembered(data, kind, id) {
+  const removed = { ...blank().removed, ...(data.removed ?? {}) };
+  return { ...removed, [kind]: { ...removed[kind], [id]: clock.stamp() } };
 }
 
 export function fileLine(data, id) {
@@ -219,6 +251,79 @@ export async function reconcile(data, present, open) {
     } catch { /* not a file of ours */ }
   }
   return { ...data, files };
+}
+
+// endregion
+
+// region two copies made one (a drive and a web account)
+
+/**
+ * The two documents merged into one: for each record (by id) the copy with the newer `updated` wins, and a deletion
+ * on either side wins over an older change (a newer change on the other side brings the record back). Categories that
+ * the two sides made separately with the same name become one. The same answer whichever side is `a`.
+ *
+ * Returns {data, a: {add, remove}, b: {add, remove}}: the file items each side must fetch from the other (ids its
+ * document didn't have) and delete (ids the merged document no longer has), so that the files follow the lines.
+ */
+export function merge(a, b, now = clock.stamp()) {
+  const x = clean(a);
+  const y = clean(b);
+  const removed = { entries: {}, files: {}, categories: {} };
+  for (const kind of KINDS)
+    for (const src of [x.removed[kind], y.removed[kind]])
+      for (const [id, at] of Object.entries(src)) if (!(id in removed[kind]) || at > removed[kind][id]) removed[kind][id] = at;
+  const pick = (kind) => {
+    const out = [];
+    const ids = [...new Set([...x[kind].map((r) => r.id), ...y[kind].map((r) => r.id)])];
+    for (const id of ids) {
+      const both = [x[kind].find((r) => r.id === id), y[kind].find((r) => r.id === id)].filter(Boolean);
+      // The newer; the same second on both sides: the one that serializes smaller, so that both sides agree.
+      both.sort((p, q) => (p.updated > q.updated ? -1 : p.updated < q.updated ? 1 : JSON.stringify(p) < JSON.stringify(q) ? -1 : 1));
+      const best = both[0];
+      const tomb = removed[kind][id];
+      if (tomb !== undefined && tomb >= best.updated) continue;
+      if (tomb !== undefined) delete removed[kind][id];
+      out.push(best);
+    }
+    return out;
+  };
+  let categories = pick('categories');
+  let entries = pick('entries');
+  let files = pick('files');
+  // One category per name: the one with the smaller id stays, the others' records move over (a change, dated now).
+  const byName = new Map();
+  for (const c of [...categories].sort((p, q) => (p.id < q.id ? -1 : 1))) {
+    const key = c.name.toLowerCase();
+    if (!byName.has(key)) byName.set(key, c.id);
+  }
+  const moved = new Map(categories.filter((c) => byName.get(c.name.toLowerCase()) !== c.id).map((c) => [c.id, byName.get(c.name.toLowerCase())]));
+  if (moved.size) {
+    categories = categories.filter((c) => !moved.has(c.id));
+    for (const id of moved.keys()) removed.categories[id] = now;
+    const move = (r) => (moved.has(r.category) ? { ...r, category: moved.get(r.category), updated: now } : r);
+    entries = entries.map(move);
+    files = files.map(move);
+  }
+  const byId = (p, q) => (p.id < q.id ? -1 : 1);
+  const data = clean({ categories: categories.sort(byId), entries: entries.sort(byId), files: files.sort(byId), removed, sync: x.sync ?? y.sync });
+  const idsOf = (list) => new Set(list.map((f) => f.id));
+  const plan = (side) => ({ add: data.files.filter((f) => !idsOf(side.files).has(f.id)).map((f) => f.id), remove: side.files.filter((f) => !idsOf(data.files).has(f.id)).map((f) => f.id) });
+  return { data, a: plan(x), b: plan(y) };
+}
+
+/** What changed from one document to another, for the person: {entries, files, categories: {added, changed, removed}}. */
+export function diff(before, after) {
+  const out = {};
+  for (const kind of KINDS) {
+    const was = new Map(before[kind].map((r) => [r.id, JSON.stringify(r)]));
+    const is = new Map(after[kind].map((r) => [r.id, JSON.stringify(r)]));
+    out[kind] = {
+      added: [...is.keys()].filter((id) => !was.has(id)).length,
+      changed: [...is.keys()].filter((id) => was.has(id) && was.get(id) !== is.get(id)).length,
+      removed: [...was.keys()].filter((id) => !is.has(id)).length,
+    };
+  }
+  return out;
 }
 
 // endregion

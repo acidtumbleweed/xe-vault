@@ -12,6 +12,7 @@ use XeAgent\Vault;
 use XeVault\Items;
 use XeVault\Web\Accounts;
 use XeVault\Web\Admin;
+use XeVault\Web\Devices;
 use XeVault\Web\Config;
 use XeVault\Web\Limits;
 use XeVault\Web\Wait;
@@ -50,6 +51,18 @@ function vault_for(string $password): array
     $pw = sodium_crypto_pwhash(32, $password, hex2bin($head['kdf']['salt']), (int)$head['kdf']['ops'], (int)$head['kdf']['mem'], SODIUM_CRYPTO_PWHASH_ALG_ARGON2ID13);
     $secret = bin2hex(sodium_crypto_generichash('xe-vault web sign-in v1', $pw, 32));
     return [$head, $key, $secret, $scratch];
+}
+/** A drive's identity for a server, as public/js/device.js makes it from the vault key: [pub (hex), sign(text) → hex, seal(accountKey) → [box, nonce]]. */
+function device_for(string $key): array
+{
+    $kp = sodium_crypto_sign_seed_keypair(sodium_crypto_generichash('xe-vault device v1', $key, SODIUM_CRYPTO_SIGN_SEEDBYTES));
+    $sk = sodium_crypto_sign_secretkey($kp);
+    $boxKey = sodium_crypto_generichash('xe-vault device box v1', $key, SODIUM_CRYPTO_SECRETBOX_KEYBYTES);
+    return [bin2hex(sodium_crypto_sign_publickey($kp)), fn(string $text) => bin2hex(sodium_crypto_sign_detached($text, $sk)),
+        function (string $accountKey) use ($boxKey): array {
+            $nonce = random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
+            return [bin2hex(sodium_crypto_secretbox($accountKey, $nonce, $boxKey)), bin2hex($nonce)];
+        }];
 }
 /** An item's text as xe-agent's Vault writes it. */
 function web_item_text(string $scratch, string $key, string $name, string $data): string
@@ -213,6 +226,81 @@ test('the admin: one account, named in the data folder; set by name; the first a
     web_config();
 });
 
+test('devices: a challenge signed under the host, used once; a drive linked to one account, listed, removed; gone with the account', function () {
+    web_config();
+    foreach (Accounts::All() as $row)
+        Accounts::Remove($row['name']);
+    [$head, $key, $secret] = vault_for(PW);
+    $a = Accounts::Create('dana', $head, $secret);
+    [$pub, $sign, $seal] = device_for($key);
+    rejected(fn() => Devices::Challenge('not a key'), 'drive\'s key');
+    $c = Devices::Challenge($pub);
+    ok(preg_match('~^[0-9a-f]{32}$~', $c) === 1, $c);
+    rejected(fn() => Devices::Verify($pub, $sign("xe-vault device login v1\nother.example\n$c"), 'vault.example'), 'signature');
+    rejected(fn() => Devices::Verify($pub, $sign("xe-vault device login v1\nvault.example\n$c"), 'vault.example'), 'took too long');
+    $c = Devices::Challenge($pub);
+    Devices::Verify($pub, $sign("xe-vault device login v1\nvault.example\n$c"), 'vault.example');
+    rejected(fn() => Devices::Verify($pub, $sign("xe-vault device login v1\nvault.example\n$c"), 'vault.example'), 'took too long');
+    $c = Devices::Challenge($pub);
+    Clock::$now += 121;
+    rejected(fn() => Devices::Verify($pub, $sign("xe-vault device login v1\nvault.example\n$c"), 'vault.example'), 'took too long');
+    Clock::$now -= 121;
+    rejected(fn() => Devices::Verify($pub, 'zz', 'vault.example'), 'took too long');
+    same(null, Devices::Of($pub));
+    [$box, $nonce] = $seal($key);
+    rejected(fn() => Devices::Link($a['id'], $pub, 'short', $nonce), 'sealed key');
+    $d = Devices::Link($a['id'], $pub, $box, $nonce, " My\x00 stick ");
+    same([$pub, $a['id'], $box, $nonce, '2026-12-20T10:00:00Z', '', 'My stick'], [$d['pub'], $d['account'], $d['box'], $d['nonce'], $d['added'], $d['seen'], $d['name']]);
+    same($d, Devices::Of($pub));
+    same([['pub' => $pub, 'added' => '2026-12-20T10:00:00Z', 'seen' => '', 'name' => 'My stick']], Devices::OfAccount($a['id']));
+    $b = Accounts::Create('bo', vault_for('another password x')[0], bin2hex(random_bytes(32)));
+    rejected(fn() => Devices::Link($b['id'], $pub, $box, $nonce), 'another account');
+    same([], Devices::OfAccount($b['id']));
+    [$box2, $nonce2] = $seal($key);
+    $d2 = Devices::Link($a['id'], $pub, $box2, $nonce2);
+    same(['2026-12-20T10:00:00Z', $box2, 'My stick'], [$d2['added'], $d2['box'], $d2['name']], 'linked again: a new box, the first date and the name kept');
+    Clock::$now += 60;
+    Devices::Seen($d2);
+    same('2026-12-20T10:01:00Z', Devices::Of($pub)['seen']);
+    Clock::$now -= 60;
+    rejected(fn() => Devices::Remove($b['id'], $pub), 'doesn\'t open this account');
+    [$pub2, , $seal2] = device_for(random_bytes(32));
+    [$bx, $nn] = $seal2($key);
+    Devices::Link($a['id'], $pub2, $bx, $nn);
+    same(2, count(Devices::OfAccount($a['id'])));
+    Devices::Remove($a['id'], $pub2);
+    same([$pub], array_column(Devices::OfAccount($a['id']), 'pub'));
+    Accounts::Remove('dana');
+    same(null, Devices::Of($pub), 'gone with the account');
+    // Challenges can't pile up: past their time they go, and there's a cap.
+    $before = count(glob(Config::Dir('challenges') . '/*.json'));
+    for ($i = 0; $i < 5; $i++)
+        Devices::Challenge(bin2hex(random_bytes(32)));
+    same($before + 5, count(glob(Config::Dir('challenges') . '/*.json')));
+    Clock::$now += 121;
+    Devices::Challenge($pub);
+    same(1, count(glob(Config::Dir('challenges') . '/*.json')), 'the old ones swept');
+    Clock::$now -= 121;
+    for ($i = 0; $i < Devices::MAX_WAITING - 1; $i++)
+        Devices::Challenge(bin2hex(random_bytes(32)));
+    rejected(fn() => Devices::Challenge(bin2hex(random_bytes(32))), 'busy');
+    foreach (glob(Config::Dir('challenges') . '/*.json') as $f)
+        unlink($f);
+    Accounts::Remove('bo');
+    // A new name for an account: the index moves, the id stays; a taken name is refused.
+    $a = Accounts::Create('temp-name', vault_for('yet another one!')[0], bin2hex(random_bytes(32)));
+    $b = Accounts::Create('taken', vault_for('and one more…!')[0], bin2hex(random_bytes(32)));
+    rejected(fn() => Accounts::Rename($a, 'taken'), 'taken');
+    rejected(fn() => Accounts::Rename($a, 'A B'), 'name');
+    $a2 = Accounts::Rename($a, 'Dana.two');
+    same([$a['id'], 'dana.two'], [$a2['id'], $a2['name']]);
+    same($a['id'], Accounts::ByName('dana.two')['id']);
+    same(null, Accounts::ByName('temp-name'));
+    same(['dana.two', 'taken'], array_column(Accounts::All(), 'name'));
+    Accounts::Remove('dana.two');
+    Accounts::Remove('taken');
+});
+
 test('limits: after five misses a key waits, longer each time; a success clears it', function () {
     Limits::Check('name:x');
     for ($i = 0; $i < 5; $i++)
@@ -231,13 +319,15 @@ test('limits: after five misses a key waits, longer each time; a success clears 
 
 test('the web routes on php -S: join, sign in, the vault behind the session, the quota, the admin\'s, a new password, out', function () use ($tmp) {
     web_config();
+    foreach (Accounts::All() as $row)
+        Accounts::Remove($row['name']);
     $sock = stream_socket_server('tcp://127.0.0.1:0');
     $port = (int)substr(stream_socket_get_name($sock, false), strrpos(stream_socket_get_name($sock, false), ':') + 1);
     fclose($sock);
     $proc = proc_open(['php', '-S', "127.0.0.1:$port", 'web/public/index.php'], [1 => ['file', "$tmp/server.log", 'a'], 2 => ['file', "$tmp/server.log", 'a']], $pipes,
         dirname(__DIR__), ['XEVAULT_WEB_CONFIG' => "$tmp/config.php", 'PATH' => getenv('PATH')]);
     ok(is_resource($proc), 'php -S started');
-    $jars = ['a' => [], 'b' => []];
+    $jars = ['a' => [], 'b' => [], 'c' => []];
     try
     {
         for ($i = 0; $i < 100; $i++)
@@ -268,7 +358,7 @@ test('the web routes on php -S: join, sign in, the vault behind the session, the
         [$status, $d] = $call('GET', '/', null, []);
         same(200, $status);
         ok(str_contains($d['raw'], 'data-signin'), 'the sign-in page');
-        $hdr = fn(array $d, string $name) => array_values(array_filter($d['headers'], fn($l) => stripos($l, "$name:") === 0))[0] ?? '';
+        $hdr = fn(array $d, string $name) => array_values(array_filter($d['headers'] ?? [], fn($l) => stripos($l, "$name:") === 0))[0] ?? '';
         ok(str_contains($hdr($d, 'Content-Security-Policy'), "default-src 'none'") && str_contains($hdr($d, 'Content-Security-Policy'), "'wasm-unsafe-eval'"), $hdr($d, 'Content-Security-Policy'));
         same('X-Frame-Options: DENY', $hdr($d, 'X-Frame-Options'));
         same('Cache-Control: no-store', $hdr($d, 'Cache-Control'));
@@ -294,6 +384,10 @@ test('the web routes on php -S: join, sign in, the vault behind the session, the
         same(403, $status, 'no header');
         [$status] = $call('POST', '/api/kdf', ['name' => 'x'], ['X-Xe-Vault: 1', 'Origin: https://evil.example']);
         same(403, $status, 'another origin');
+        [$status, $d] = $call('POST', '/api/kdf', ['name' => 'x'], ['X-Xe-Vault: 1', 'Origin: http://127.0.0.1.evil.example']);
+        same(403, $status, 'not a local app either');
+        [$status, $d] = $call('OPTIONS', '/api/kdf', null, ['Origin: http://127.0.0.1.evil.example', 'Access-Control-Request-Method: POST']);
+        same([404, ''], [$status, $hdr($d, 'Access-Control-Allow-Origin')], 'and no CORS for it');
         [$status] = $call('POST', '/api/kdf', ['name' => 'x'], ['X-Xe-Vault: 1', 'Sec-Fetch-Site: cross-site']);
         same(403, $status, 'another site');
         [$status] = $call('POST', '/api/kdf', ['name' => 'x'], ['X-Xe-Vault: 1', "Origin: http://127.0.0.1:$port", 'Sec-Fetch-Site: same-origin']);
@@ -438,6 +532,112 @@ test('the web routes on php -S: join, sign in, the vault behind the session, the
         same(['jeff'], array_column(Accounts::All(), 'name'));
         [$status] = $call('POST', '/api/nothing');
         same(404, $status);
+        // A drive as the way in. Its identity from its key; first the drive opens nothing here, then an account is made for it (the sign-up rule holds), then it signs in.
+        [$dHead, $dKey, $dSecret, $dScratch] = vault_for('the drive\'s own password');
+        [$pub, $sign, $seal] = device_for($dKey);
+        $challenge = function (string $jar = 'a') use ($call, $pub, $sign, $port): string {
+            [$status, $d] = $call('POST', '/api/device/challenge', ['pub' => $pub], ['X-Xe-Vault: 1'], 'application/json', $jar);
+            same(200, $status, json_encode($d));
+            return $sign("xe-vault device login v1\n127.0.0.1:$port\n{$d['challenge']}");
+        };
+        [$status, $d] = $call('POST', '/api/device/challenge', ['pub' => 'nope']);
+        same(422, $status);
+        [$status, $d] = $call('POST', '/api/device/login', ['pub' => $pub, 'sig' => $challenge()], ['X-Xe-Vault: 1'], 'application/json', 'c');
+        same([200, ['unknown' => true]], [$status, $d], 'unknown here: no name, no session');
+        same([], $jars['c'], 'no session');
+        [$status, $d] = $call('POST', '/api/device/login', ['pub' => $pub, 'sig' => str_repeat('0', 128)], ['X-Xe-Vault: 1'], 'application/json', 'c');
+        same(422, $status, 'no challenge waiting');
+        [$box, $nonce] = $seal($dKey);
+        $joinBody = ['pub' => $pub, 'head' => $dHead, 'secret' => $dSecret, 'box' => $box, 'nonce' => $nonce, 'device' => 'KINGSTON'];
+        [$status, $d] = $call('POST', '/api/device/join', $joinBody + ['sig' => $challenge('c')], ['X-Xe-Vault: 1'], 'application/json', 'c');
+        same(422, $status, 'the rule is invite');
+        ok(str_contains($d['error'], 'invite code'), $d['error']);
+        same([], Devices::OfAccount('x'), 'nothing linked');
+        same(['jeff'], array_column(Accounts::All(), 'name'), 'no account made');
+        [$status, $d] = $call('POST', '/api/device/join', ['sig' => $challenge('c'), 'code' => Accounts::Invite(), 'box' => 'bad'] + $joinBody, ['X-Xe-Vault: 1'], 'application/json', 'c');
+        same(422, $status, 'a bad box is refused before anything is made');
+        same(['jeff'], array_column(Accounts::All(), 'name'));
+        [$status, $d] = $call('POST', '/api/device/join', $joinBody + ['sig' => $challenge('c'), 'code' => Accounts::Invite()], ['X-Xe-Vault: 1'], 'application/json', 'c');
+        same([200, 'drive-' . substr($pub, 0, 10), false], [$status, $d['name'], $d['admin']], json_encode($d));
+        ok(isset($jars['c']['xv']), 'signed in');
+        $driveName = $d['name'];
+        [$status, $d] = $call('POST', '/api/head', null, ['X-Xe-Vault: 1'], 'application/json', 'c');
+        same($dHead, $d['head'], 'the drive\'s own head is the account\'s');
+        [$status, $d] = $call('POST', '/api/devices', null, ['X-Xe-Vault: 1'], 'application/json', 'c');
+        same([[$pub, 'KINGSTON']], array_map(fn($x) => [$x['pub'], $x['name']], $d['devices']));
+        [$status, $d] = $call('POST', '/api/login', ['name' => $driveName, 'secret' => $dSecret], ['X-Xe-Vault: 1'], 'application/json', 'c');
+        same(200, $status, 'the drive\'s password signs in to it too');
+        [$status, $d] = $call('POST', '/api/logout', null, ['X-Xe-Vault: 1'], 'application/json', 'c');
+        [$status, $d] = $call('POST', '/api/device/join', $joinBody + ['sig' => $challenge('c'), 'code' => Accounts::Invite()], ['X-Xe-Vault: 1'], 'application/json', 'c');
+        same(422, $status, 'the drive opens an account already');
+        ok(str_contains($d['error'], 'another account'), $d['error']);
+        [$status, $d] = $call('POST', '/api/device/login', ['pub' => $pub, 'sig' => $challenge('c')], ['X-Xe-Vault: 1'], 'application/json', 'c');
+        same([200, $driveName, $box, $nonce, false], [$status, $d['name'], $d['box'], $d['nonce'], $d['admin']], json_encode($d));
+        ok(isset($jars['c']['xv']), 'signed in with the drive');
+        ok(Devices::Of($pub)['seen'] !== '', 'the drive\'s seen moves on (the server runs on the real clock)');
+        // A new name for the drive's account, from the page.
+        [$status, $d] = $call('POST', '/api/account/rename', ['name' => 'jeff'], ['X-Xe-Vault: 1'], 'application/json', 'c');
+        same(422, $status, 'taken');
+        [$status, $d] = $call('POST', '/api/account/rename', ['name' => 'Mia'], ['X-Xe-Vault: 1'], 'application/json', 'c');
+        same([200, 'mia'], [$status, $d['name']]);
+        [$status, $d] = $call('GET', '/api/me', null, [], 'application/json', 'c');
+        same('mia', $d['name']);
+        // A second drive linked to jeff's account from his page: the signature, the key sealed for that drive.
+        [$pub2, $sign2, $seal2] = device_for(random_bytes(32));
+        [$status, $d] = $call('POST', '/api/device/challenge', ['pub' => $pub2]);
+        $sig2 = $sign2("xe-vault device login v1\n127.0.0.1:$port\n{$d['challenge']}");
+        [$box2, $nonce2] = $seal2($key);
+        [$status, $d] = $call('POST', '/api/devices/add', ['pub' => $pub2, 'sig' => $sig2, 'box' => $box2, 'nonce' => $nonce2]);
+        same([200, $pub2], [$status, $d['pub']], json_encode($d));
+        [$status, $d] = $call('POST', '/api/devices/add', ['pub' => $pub2, 'sig' => $sig2, 'box' => $box2, 'nonce' => $nonce2]);
+        same(422, $status, 'the challenge was used up');
+        [$status, $d] = $call('POST', '/api/devices/add', ['pub' => $pub, 'sig' => $challenge(), 'box' => $box2, 'nonce' => $nonce2]);
+        same(422, $status, 'mia\'s drive can\'t be jeff\'s too');
+        [$status, $d] = $call('POST', '/api/devices');
+        same([$pub2], array_column($d['devices'], 'pub'));
+        // Token mode: the desktop app, from another origin. A preflight; the cookie counts for nothing; the token does; CORS lets the origin read.
+        $desk = ['X-Xe-Vault: 1', 'Origin: http://127.0.0.1:39999', 'Sec-Fetch-Site: cross-site'];
+        [$status, $d] = $call('OPTIONS', '/api/device/login', null, ['Origin: http://127.0.0.1:39999', 'Access-Control-Request-Method: POST', 'Access-Control-Request-Headers: content-type,x-xe-vault,x-xe-vault-token']);
+        same(204, $status);
+        same('Access-Control-Allow-Origin: http://127.0.0.1:39999', $hdr($d, 'Access-Control-Allow-Origin'));
+        ok(str_contains($hdr($d, 'Access-Control-Allow-Headers'), 'X-Xe-Vault-Token'), $hdr($d, 'Access-Control-Allow-Headers'));
+        [$status, $d] = $call('POST', '/api/head', null, $desk);
+        same(401, $status, 'jeff\'s cookie is in the jar, but it counts for nothing from another origin');
+        [$status, $d] = $call('POST', '/api/device/challenge', ['pub' => $pub2], $desk);
+        same(200, $status, json_encode($d));
+        $sig2 = $sign2("xe-vault device login v1\n127.0.0.1:$port\n{$d['challenge']}");
+        $jarBefore = $jars['a'];
+        [$status, $d] = $call('POST', '/api/device/login', ['pub' => $pub2, 'sig' => $sig2], $desk);
+        same([200, 'jeff', $box2], [$status, $d['name'], $d['box']], json_encode($d));
+        ok(preg_match('~^[0-9a-f]{64}$~', $d['token'] ?? '') === 1, 'a token in the answer: ' . json_encode($d));
+        same($jarBefore, $jars['a'], 'no cookie set');
+        $token = $d['token'];
+        [$status, $d] = $call('POST', '/api/items', null, [...$desk, "X-Xe-Vault-Token: $token"]);
+        same(200, $status, json_encode($d));
+        same(['file-aaaaaaaaaaaa', 'file-cccccccccccc', 'passwords'], array_column($d['items'], 'name'));
+        [$status, $d] = $call('POST', '/api/items', null, ['X-Xe-Vault: 1', "X-Xe-Vault-Token: $token"]);
+        same(200, $status, 'the token header alone is token mode too (no Origin at all)');
+        [$status, $d] = $call('POST', '/api/items', null, [...$desk, 'X-Xe-Vault-Token: ' . str_repeat('0', 64)]);
+        same(401, $status);
+        [$status, $d] = $call('POST', '/api/account/rename', ['name' => 'nope'], [...$desk, "X-Xe-Vault-Token: $token"]);
+        same(403, $status, 'the account\'s settings are for the page on this site');
+        [$status, $d] = $call('POST', '/api/admin', null, [...$desk, "X-Xe-Vault-Token: $token"]);
+        same(403, $status);
+        [$status, $d] = $call('POST', '/api/head/put', ['head' => $head2, 'old' => $secret2, 'new' => $secret2], [...$desk, "X-Xe-Vault-Token: $token"]);
+        same(403, $status);
+        [$status, $d] = $call('POST', '/api/items/put', $line(['name' => 'file-cccccccccccc', 'was' => null], $small('file-cccccccccccc')), [...$desk, "X-Xe-Vault-Token: $token"], 'application/octet-stream');
+        same(200, $status, 'a write with the token: ' . json_encode($d));
+        [$status, $d] = $call('POST', '/api/logout', null, [...$desk, "X-Xe-Vault-Token: $token"]);
+        same(200, $status);
+        same($jarBefore, $jars['a'], 'the page\'s cookie untouched');
+        [$status, $d] = $call('POST', '/api/items', null, [...$desk, "X-Xe-Vault-Token: $token"]);
+        same(401, $status, 'the token is over');
+        [$status, $d] = $call('POST', '/api/head');
+        same(200, $status, 'the page\'s own session goes on');
+        [$status, $d] = $call('POST', '/api/devices/remove', ['pub' => $pub2]);
+        same(200, $status);
+        [$status, $d] = $call('POST', '/api/devices');
+        same([], $d['devices']);
     }
     finally
     {

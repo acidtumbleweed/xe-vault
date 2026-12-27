@@ -75,8 +75,8 @@ function numberSetting(name, fallback) {
 export const state = { drives: [], drive: null, place: null, unlocked: false, data: null, saved: '', cat: 'all', q: '', shown: new Set() };
 hooks.gone = (message) => lock(message);
 store.onreload = (r) => apply(r);
-/** What the entry module uses: open the window, lock it, hand it the drives; onlock is its hook. */
-export const ui = { opened, lock, setDrives, drawCopyDrives, driveRow, busy, onlock: null };
+/** What the entry module uses: open the window, lock it, hand it the drives, show a document it took (a sync), close the dialogs; onlock is its hook. */
+export const ui = { opened, lock, setDrives, drawCopyDrives, driveRow, busy, apply, closeDialogs, onlock: null };
 const where = () => state.place?.where ?? 'the drive';
 
 const lockEl = qs('[data-lock]');

@@ -28,15 +28,30 @@ sign in. It can't open a vault, and neither can anyone who copies its disk.
   terminal, stretched there, and not kept anywhere; everything after that happens in the browser. The same things
   are commands on the server (`php web/bin/xevault …`), and `xevault admin <name>` hands the place to another
   account.
+- **A drive as the way in**: a drive with a vault (the desktop app's) can sign in to an account without a name or
+  password. The page makes a signing key pair from the drive's vault key (so the same drive, or a copy of it, is the
+  same device everywhere, and nothing is added to the drive); the server keeps the public key and your account's
+  vault key sealed under the drive's key, which the server can't open. Signing in is a one-time challenge the server
+  sends and the drive signs, bound to the server's host: nothing reusable crosses the wire, and nothing of the drive
+  is stored on the phone. On a phone: "Sign in with a drive", pick `xe-vault/vault.json` from the drive, type the
+  drive's password. In the desktop app: "Sync with the web", with the server's address. The first time, an account
+  is made for the drive (as the sign-up rule allows: an invite code when it's `invite`; named `drive-<10 hex>` unless
+  you name it; its vault is the drive's, so the drive's password signs in to it by name too), or the drive is linked
+  to an account you have (its name and password, once; the account's key is then sealed for the drive). Settings
+  lists an account's drives and removes one; `Accounts` on the server sees nothing of them but their count.
 - **Sessions**: a cookie the page can't read (`HttpOnly`, `Secure`, `SameSite=Strict`, `__Host-`), ended by locking,
   by 30 minutes without a request, by 12 hours whatever happens, and for every other device when the password changes.
-  A session on its own opens nothing: the key is in the page, and only while it's open.
+  A session on its own opens nothing: the key is in the page, and only while it's open. The desktop app, syncing a
+  drive with an account here from its own window (another origin, `http://127.0.0.1:<port>`), gets the session as a
+  token in a header instead; for such a request the cookie counts for nothing, so no other site can act on it, and
+  the account's own settings (its password, its name) and the admin's panel are refused: those are for this page.
 - **Guessing is slowed**: after five misses a name waits a minute, then two, four… up to an hour; the same per address.
   The question "what should I stretch this name's password with?" is answered the same way for a name that isn't an
   account (a steady made-up salt), so it doesn't say which names are.
 - **Headers**: a Content Security Policy that allows nothing inline and nothing from elsewhere (`default-src 'none'`),
   HSTS, no framing, no referrer, `nosniff`. POSTs need a header a form on another site can't send, and the browser's
-  own word (`Sec-Fetch-Site`, `Origin`) that they come from this site.
+  own word (`Sec-Fetch-Site`, `Origin`) that they come from this site, or from an app on the person's own computer
+  (the desktop app's window), which is answered with CORS for that origin alone.
 - **Honest limit**: the server serves the JavaScript. Whoever controls the server (or your connection, without HTTPS)
   could serve a page that sends your password. That's the one thing a web vault can't protect you from, so run it on
   a host you trust, over HTTPS only, and keep the desktop app for a copy on a drive.
@@ -98,8 +113,12 @@ you as `~/domains/vault.example.com/public_html`.
 
 Other commands: `php web/bin/xevault admin [<name>]` (who the admin is; with a name, that account is the admin
 now), `accounts` (every account, with what it holds) and `remove <name> --yes`. Back up the data folder: it holds
-every vault, encrypted, the `account.json` files and who the admin is; with `web/config.php` (the pepper) it's
-everything the server has.
+every vault, encrypted, the `account.json` files, who the admin is and the drives that open each account (a public
+key and a sealed key each); with `web/config.php` (the pepper) it's everything the server has.
+
+**Syncing a drive with an account** needs nothing on the server: the desktop app's "Sync with the web" takes the
+server's address (`https://vault.example.com`), signs in with the drive and makes or links the account the first
+time. For a server on your own computer the address is `http://127.0.0.1:8200`; a live one must be HTTPS.
 
 ## Trying it on your own computer
 
@@ -131,13 +150,14 @@ delete the folder and Serve again (it's test data), or name your account in a te
 | `web/public/.htaccess` | Everything to index.php; nothing else in the web root is served. |
 | `web/src/Accounts.php` | Accounts (each a folder with its vault in the drive vault's format) as the signup rule allows, invite codes, the sign-in verifier, the quota; the admin's vault made at setup. |
 | `web/src/Admin.php` | Who the admin is (`<data>/admin`): set at setup, by name, or the first account made when the config says so. |
-| `web/src/Sessions.php`, `Limits.php` | The cookie and its files; the counters that slow guessing. |
+| `web/src/Devices.php` | The drives that open accounts (`<data>/devices`: a public key, the account's key sealed for the drive) and the one-time challenges they sign. |
+| `web/src/Sessions.php`, `Limits.php` | The cookie (or the token, for the desktop app) and its files; the counters that slow guessing. |
 | `web/src/Config.php`, `web/config.example.php` | The server's settings (`web/config.php` is never committed). |
 | `web/bin/xevault` | The admin's commands. |
 | `web/autoload.php` | Composer's autoloader plus the web's classes, for a checkout whose vendor/ was dumped before web/src existed. |
 | `phpxe-web.json` (at the root) | The web side as the tools see it (xe-developer's Serve): docroot, front controller, environment, the one-time setup, the admin's commands. |
 | `src/Items.php` | The same file store as the desktop app's, with the account's folder as its root. |
-| `public/js/web.js`, `backend-web.js`, `admin.js` | The sign-in screen, the page's calls to this server, and the admin's Server panel; everything else in `public/js` is shared with the desktop app. |
+| `public/js/web.js`, `backend-web.js`, `admin.js` | The sign-in screen (a name, or a drive), Sync from the drive, the account's settings, the page's calls to this server, and the admin's Server panel; `device.js` and `sync.js`, like everything else in `public/js`, are shared with the desktop app. |
 
 An account's folder *is* a drive vault: copied onto a removable drive as `xe-vault/`, the desktop app opens it with the
 same password (and the other way round, a drive's `xe-vault/` folder dropped into an account's folder is that

@@ -1,0 +1,158 @@
+<?php
+
+namespace XeVault\Web;
+
+use XeAgent\Clock;
+
+/**
+ * Drives as a way into an account. A drive's identity is a signing key its page derives from the vault key
+ * (public/js/device.js), so a drive proves itself by signing a one-time challenge under this server's host, and
+ * nothing reusable crosses. For each drive the server keeps its public key, the account it opens, and that account's
+ * vault key sealed under the drive's key, made in the page: the server can't open it, and neither can a copy of the
+ * data folder.
+ *
+ *   <data>/devices/<hash of the public key>.json      {pub, account, box, nonce, added, seen, name}
+ *   <data>/challenges/<hash of the public key>.json   {challenge, expires}: one at a time, good for two minutes, used once
+ */
+final class Devices
+{
+    public const PUB = '~^[0-9a-f]{64}$~';
+    public const SIG = '~^[0-9a-f]{128}$~';
+    private const BOX = '~^[0-9a-f]{96}$~';
+    private const NONCE = '~^[0-9a-f]{48}$~';
+
+    /** Challenges waiting at once, at most: anyone may ask for one, so the folder can't be made to grow without end. */
+    public const MAX_WAITING = 500;
+
+    /** A fresh challenge for a device to sign (an earlier one for the same device is dropped; ones past their time are swept). */
+    public static function Challenge(string $pub): string
+    {
+        $pub = self::CheckPub($pub);
+        $waiting = 0;
+        foreach (glob(Config::Dir('challenges') . '/*.json') ?: [] as $f)
+        {
+            $c = json_decode((string)@file_get_contents($f), true);
+            if (!is_array($c) || (int)($c['expires'] ?? 0) < Clock::Now())
+                @unlink($f);
+            else
+                $waiting++;
+        }
+        if ($waiting >= self::MAX_WAITING)
+            throw new Wait('The server is busy with sign-ins: try again in a minute.');
+        $challenge = bin2hex(random_bytes(16));
+        self::Write(self::File('challenges', $pub), json_encode(['challenge' => $challenge, 'expires' => Clock::Now() + 120]));
+        return $challenge;
+    }
+
+    /**
+     * The device's answer checked: the signature over the challenge waiting for it, under this host, with the device's
+     * key; the challenge is used up. Throws (InvalidArgumentException) for anything else.
+     */
+    public static function Verify(string $pub, string $sig, string $host): void
+    {
+        $pub = self::CheckPub($pub);
+        $file = self::File('challenges', $pub);
+        $c = json_decode((string)@file_get_contents($file), true);
+        @unlink($file);
+        if (!is_array($c) || !is_string($c['challenge'] ?? null) || (int)($c['expires'] ?? 0) < Clock::Now())
+            throw new \InvalidArgumentException('That drive\'s sign-in took too long or came out of turn: try again.');
+        $text = "xe-vault device login v1\n$host\n{$c['challenge']}";
+        if (!preg_match(self::SIG, $sig) || !sodium_crypto_sign_verify_detached(hex2bin($sig), $text, hex2bin($pub)))
+            throw new \InvalidArgumentException('That isn\'t the drive\'s signature.');
+    }
+
+    /** What the server keeps for a device, or null: {pub, account, box, nonce, added, seen, name}. */
+    public static function Of(string $pub): ?array
+    {
+        $d = json_decode((string)@file_get_contents(self::File('devices', self::CheckPub($pub))), true);
+        return is_array($d) && ($d['pub'] ?? '') === $pub ? $d : null;
+    }
+
+    /**
+     * A drive linked to an account: the account's key sealed for it, as the page made it. A drive opens one account:
+     * linked to another already, it's refused until removed there.
+     */
+    public static function Link(string $accountId, string $pub, mixed $box, mixed $nonce, string $name = ''): array
+    {
+        $pub = self::CheckPub($pub);
+        self::CheckBox($box, $nonce);
+        $was = self::Of($pub);
+        if ($was !== null && $was['account'] !== $accountId)
+            throw new \InvalidArgumentException(self::TAKEN);
+        $name = mb_substr(trim(preg_replace('~[\p{C}\s]+~u', ' ', $name) ?? ''), 0, 60);
+        $d = ['pub' => $pub, 'account' => $accountId, 'box' => $box, 'nonce' => $nonce, 'added' => $was['added'] ?? gmdate('Y-m-d\TH:i:s\Z', Clock::Now()),
+            'seen' => $was['seen'] ?? '', 'name' => $name !== '' ? $name : ($was['name'] ?? '')];
+        self::Write(self::File('devices', $pub), json_encode($d, JSON_PRETTY_PRINT) . "\n");
+        return $d;
+    }
+
+    /** The device signed in: its `seen` moves on. */
+    public static function Seen(array $d): void
+    {
+        $d['seen'] = gmdate('Y-m-d\TH:i:s\Z', Clock::Now());
+        self::Write(self::File('devices', $d['pub']), json_encode($d, JSON_PRETTY_PRINT) . "\n");
+    }
+
+    /** The drives that open an account: [{pub, added, seen, name}], oldest first. */
+    public static function OfAccount(string $accountId): array
+    {
+        $out = [];
+        foreach (glob(Config::Dir('devices') . '/*.json') ?: [] as $f)
+        {
+            $d = json_decode((string)@file_get_contents($f), true);
+            if (is_array($d) && ($d['account'] ?? '') === $accountId)
+                $out[] = ['pub' => $d['pub'], 'added' => $d['added'], 'seen' => $d['seen'], 'name' => $d['name'] ?? ''];
+        }
+        usort($out, fn($x, $y) => strcmp($x['added'], $y['added']));
+        return $out;
+    }
+
+    /** A drive no longer opens the account (its sessions go on until they end; the key it holds is the vault's own, unchanged). */
+    public static function Remove(string $accountId, string $pub): void
+    {
+        $d = self::Of($pub);
+        if ($d === null || $d['account'] !== $accountId)
+            throw new \InvalidArgumentException('That drive doesn\'t open this account.');
+        @unlink(self::File('devices', $pub));
+    }
+
+    /** Every drive of an account, when the account goes. */
+    public static function RemoveAll(string $accountId): void
+    {
+        foreach (self::OfAccount($accountId) as $d)
+            @unlink(self::File('devices', $d['pub']));
+    }
+
+    public const TAKEN = 'That drive opens another account on this server already: remove it from that account first.';
+
+    /** The sealed key as the page made it (device.js sealKey): a secretbox of a 32-byte key, and its nonce, in hex. */
+    public static function CheckBox(mixed $box, mixed $nonce): void
+    {
+        if (!is_string($box) || !preg_match(self::BOX, $box) || !is_string($nonce) || !preg_match(self::NONCE, $nonce))
+            throw new \InvalidArgumentException('The sealed key for the drive isn\'t one.');
+    }
+
+    public static function CheckPub(string $pub): string
+    {
+        $pub = strtolower(trim($pub));
+        if (!preg_match(self::PUB, $pub))
+            throw new \InvalidArgumentException('That isn\'t a drive\'s key.');
+        return $pub;
+    }
+
+    private static function File(string $kind, string $pub): string
+    {
+        return Config::Dir($kind) . '/' . bin2hex(sodium_crypto_generichash(hex2bin($pub), hex2bin(Config::Get()['pepper']), 16)) . '.json';
+    }
+
+    private static function Write(string $file, string $text): void
+    {
+        $tmp = $file . '.tmp-' . bin2hex(random_bytes(4));
+        if (@file_put_contents($tmp, $text) !== strlen($text) || !@rename($tmp, $file))
+        {
+            @unlink($tmp);
+            throw new \RuntimeException('The server couldn\'t write to its data folder.');
+        }
+        @chmod($file, 0600);
+    }
+}

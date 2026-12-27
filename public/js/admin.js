@@ -62,7 +62,7 @@ function draw(s) {
 
 /** An account's row: its name, what the server can see of it, and Remove (not for the admin's own). */
 function row(a) {
-  const facts = `made ${a.created.slice(0, 10)} · ${a.seen ? `signed in ${when(a.seen)}` : 'never signed in'} · ${mb(a.bytes)} in ${plural(a.items, 'item', 'items')}`;
+  const facts = `made ${a.created.slice(0, 10)} · ${a.seen ? `signed in ${when(a.seen)}` : 'never signed in'} · ${mb(a.bytes)} in ${plural(a.items, 'item', 'items')}${a.drives ? ` · ${plural(a.drives, 'drive opens it', 'drives open it')}` : ''}`;
   const el = h('div', { class: 'server-account' });
   const plain = () => el.replaceChildren(
     h('span', { class: 'grow' }, h('b', {}, a.name), a.admin ? h('span', { class: 'badge' }, 'admin') : null, h('span', { class: 'what' }, facts)),

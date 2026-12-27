@@ -15,6 +15,12 @@
  *   POST /api/join             {name, code?, head, secret} → {name, admin}, signed in: a new account, its vault's head, its sign-in verifier
  *   POST /api/login            {name, secret}         → {name, admin}, signed in
  *   POST /api/logout           → {ok}
+ *   a drive as the way in (public/js/device.js: a signing key made from the drive's vault key; web/src/Devices.php):
+ *   POST /api/device/challenge {pub}                  → {challenge}: one-time, two minutes, for this device to sign under this host
+ *   POST /api/device/login     {pub, sig}             → {name, admin, box, nonce}, signed in: the account's key sealed for the drive;
+ *                              {unknown: true} when the drive opens no account here (not an error: the page offers to make or link one)
+ *   POST /api/device/join      {pub, sig, name?, code?, head, secret, box, nonce, device?} → {name, admin}, signed in: an account for the
+ *                              drive (named drive-<10 hex> unless named), as /api/join, with the drive linked
  *   signed in:
  *   POST /api/head             → {head}
  *   POST /api/head/put         {head, old, new}       → {head}: the same vault's head with a new password; the sign-in secrets, old (checked) and new (kept)
@@ -22,13 +28,24 @@
  *   POST /api/items/get        {name}                 → the item's text
  *   POST /api/items/put        application/octet-stream: one JSON line {name, was} + "\n" + the text → {meta}; 409 when stale
  *   POST /api/items/delete     {name}                 → {ok}
+ *   POST /api/devices          → {devices: [{pub, added, seen, name}]}: the drives that open this account
+ *   POST /api/devices/add      {pub, sig, box, nonce, device?} → {pub, added}: a drive linked to this account (its signature over a challenge, the key sealed for it)
+ *   POST /api/devices/remove   {pub}                  → {ok}
+ *   POST /api/account/rename   {name}                 → {name}
  *   the admin, signed in (403 for anyone else):
- *   POST /api/admin            → {admin, signup, accounts: [{name, created, seen, bytes, items, admin}], invites, maxAccounts, quota}
+ *   POST /api/admin            → {admin, signup, accounts: [{name, created, seen, bytes, items, admin, drives}], invites, maxAccounts, quota}
  *   POST /api/admin/signup     {rule}                 → {signup}: who may make an account (written to the config)
  *   POST /api/admin/invite     {days?}                → {code, days}: an invite for one account
  *   POST /api/admin/remove     {name}                 → {ok}: an account and its vault, gone (not the admin's own)
  *   POSTs need the header X-Xe-Vault: 1 and come from this origin. Errors: {error}; 401 = sign in again (the page locks);
  *   429 = too many tries. Nothing of a request's body is ever logged.
+ *
+ *   From another origin (the desktop app syncing a drive with an account here; it has no cookie): a request that
+ *   carries the header X-Xe-Vault-Token, or whose Origin is an app on the person's own computer (http://127.0.0.1,
+ *   localhost), runs in token mode: the session cookie counts for nothing (so another site can never act on it), the
+ *   sign-ins answer {token} instead of setting one, CORS lets that origin read the answers, and the admin's and the
+ *   account's own settings (a new password, a new name) are refused: those are for the page on this site. Any other
+ *   origin is refused as before.
  *
  * Apache/LiteSpeed: web/public/.htaccess sends every path here. php -S: php -S 127.0.0.1:8200 web/public/index.php
  * (XEVAULT_WEB_CONFIG=<file> for a config elsewhere than web/config.php).
@@ -42,6 +59,7 @@ use XeVault\Stale;
 use XeVault\Web\Accounts;
 use XeVault\Web\Admin;
 use XeVault\Web\Config;
+use XeVault\Web\Devices;
 use XeVault\Web\Limits;
 use XeVault\Web\Sessions;
 use XeVault\Web\Wait;
@@ -94,6 +112,29 @@ catch (\Throwable $e)
 if ($config['https'])
     header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
 
+// Where the request is from. Token mode (see the top): another origin, or the token header.
+$origin = (string)($_SERVER['HTTP_ORIGIN'] ?? '');
+$site = (string)($_SERVER['HTTP_SEC_FETCH_SITE'] ?? '');
+$self = (($config['https'] || !empty($_SERVER['HTTPS'])) ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? '');
+$crossOrigin = $origin !== '' && $origin !== 'null' && strcasecmp($origin, $self) !== 0 && strcasecmp($origin, str_replace('https://', 'http://', $self)) !== 0;
+// The one other origin that may call: an app on the person's own computer (phpxe-desktop's window is http://127.0.0.1:<port>). Any other site is refused as before.
+$localApp = $crossOrigin && preg_match('~^http://(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$~i', $origin) === 1;
+$remote = $localApp || ($_SERVER[Sessions::HEADER] ?? '') !== '';
+Sessions::$tokenOnly = $remote;
+if (str_starts_with($path, '/api/') && $localApp)
+{
+    header("Access-Control-Allow-Origin: $origin");
+    header('Vary: Origin');
+    if ($method === 'OPTIONS')
+    {
+        header('Access-Control-Allow-Methods: GET, POST');
+        header('Access-Control-Allow-Headers: Content-Type, X-Xe-Vault, X-Xe-Vault-Token');
+        header('Access-Control-Max-Age: 600');
+        http_response_code(204);
+        exit;
+    }
+}
+
 // The page's files: only these, from public/, cached for an hour (they change with a release, and the page's HTML is never cached).
 if ($method === 'GET' && preg_match('~^/(js/[a-z0-9-]+\.js|vendor/[a-z0-9-]+\.js|app\.css|icon\.png)$~', $path, $m))
 {
@@ -143,13 +184,14 @@ if ($method !== 'POST' || !str_starts_with($path, '/api/'))
     Http::JsonOut(['error' => 'No such thing.'], 404);
 
 // From the page, on this origin: the header a cross-site form can't send, and the browser's own word on where it came from.
-$origin = (string)($_SERVER['HTTP_ORIGIN'] ?? '');
-$site = (string)($_SERVER['HTTP_SEC_FETCH_SITE'] ?? '');
-$self = (($config['https'] || !empty($_SERVER['HTTPS'])) ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? '');
-if (!Http::FromPage() || ($site !== '' && $site !== 'same-origin' && $site !== 'none') || ($origin !== '' && $origin !== 'null' && strcasecmp($origin, $self) !== 0 && strcasecmp($origin, str_replace('https://', 'http://', $self)) !== 0))
+// In token mode the cookie is ignored, so where the request is from matters no more than for any client with the token.
+if (!Http::FromPage() || (!$remote && (($site !== '' && $site !== 'same-origin' && $site !== 'none') || $crossOrigin)))
     Http::JsonOut(['error' => 'Not from xe-vault.'], 403);
 
 $ip = (string)($_SERVER['REMOTE_ADDR'] ?? '?');
+$host = strtolower((string)($_SERVER['HTTP_HOST'] ?? ''));
+/** Signed in: the token for a client in token mode, nothing for the page (its cookie is set). */
+$signedIn = fn(string $id): array => ($token = Sessions::Start($id)) !== '' && $remote ? ['token' => $token] : [];
 try
 {
     if ($path === '/api/items/put')
@@ -157,6 +199,7 @@ try
     else
         $b = Http::Body();
     $name = (string)($b['name'] ?? '');
+    $pub = (string)($b['pub'] ?? '');
     switch ($path)
     {
         case '/api/invite':
@@ -172,8 +215,7 @@ try
             try { $a = Accounts::Join($name, isset($b['code']) ? (string)$b['code'] : null, $b['head'] ?? null, (string)($b['secret'] ?? '')); }
             catch (\InvalidArgumentException $e) { Limits::Fail("ip:$ip", 20); throw $e; }
             $admin = Admin::Claim($a['id']);
-            Sessions::Start($a['id']);
-            Http::JsonOut(['name' => $a['name'], 'admin' => $admin]);
+            Http::JsonOut(['name' => $a['name'], 'admin' => $admin] + $signedIn($a['id']));
         case '/api/login':
             $who = 'name:' . strtolower(trim($name));
             Limits::Check("ip:$ip", 20);
@@ -186,11 +228,53 @@ try
                 throw $e;
             }
             Limits::Clear($who);
-            Sessions::Start($a['id']);
-            Http::JsonOut(['name' => $a['name'], 'admin' => Admin::Is($a['id'])]);
+            Http::JsonOut(['name' => $a['name'], 'admin' => Admin::Is($a['id'])] + $signedIn($a['id']));
         case '/api/logout':
             Sessions::End();
             Http::JsonOut(['ok' => true]);
+        // A drive at the keyboard: it signs a one-time challenge under this host with the key its vault key gives it.
+        case '/api/device/challenge':
+            Limits::Check("ip:$ip", 20);
+            Http::JsonOut(['challenge' => Devices::Challenge($pub)]);
+        case '/api/device/login':
+            Limits::Check("ip:$ip", 20);
+            $pub = Devices::CheckPub($pub);
+            Limits::Check("dev:$pub");
+            try { Devices::Verify($pub, (string)($b['sig'] ?? ''), $host); }
+            catch (\InvalidArgumentException $e)
+            {
+                Limits::Fail("ip:$ip", 20);
+                Limits::Fail("dev:$pub");
+                throw $e;
+            }
+            $d = Devices::Of($pub);
+            $a = $d === null ? null : Accounts::ById($d['account']);
+            if ($a === null)
+                Http::JsonOut(['unknown' => true]);
+            Limits::Clear("dev:$pub");
+            Devices::Seen($d);
+            Accounts::Touch($a);
+            Http::JsonOut(['name' => $a['name'], 'admin' => Admin::Is($a['id']), 'box' => $d['box'], 'nonce' => $d['nonce']] + $signedIn($a['id']));
+        case '/api/device/join':
+            Limits::Check("ip:$ip", 20);
+            try
+            {
+                $pub = Devices::CheckPub($pub);
+                Devices::CheckBox($b['box'] ?? null, $b['nonce'] ?? null);
+                Devices::Verify($pub, (string)($b['sig'] ?? ''), $host);
+                if (Devices::Of($pub) !== null)
+                    throw new \InvalidArgumentException(Devices::TAKEN);
+                $a = Accounts::Join(trim($name) === '' ? 'drive-' . substr($pub, 0, 10) : $name, isset($b['code']) ? (string)$b['code'] : null, $b['head'] ?? null, (string)($b['secret'] ?? ''));
+            }
+            catch (\InvalidArgumentException $e) { Limits::Fail("ip:$ip", 20); throw $e; }
+            try { Devices::Link($a['id'], $pub, $b['box'], $b['nonce'], (string)($b['device'] ?? '')); }
+            catch (\Throwable $e)
+            {
+                Accounts::Remove($a['name']);
+                throw $e;
+            }
+            $admin = Admin::Claim($a['id']);
+            Http::JsonOut(['name' => $a['name'], 'admin' => $admin] + $signedIn($a['id']));
     }
     $id = Sessions::Current();
     $a = $id === null ? null : Accounts::ById($id);
@@ -205,6 +289,8 @@ try
         case '/api/head':
             Http::JsonOut(['head' => Items::Head($root)]);
         case '/api/head/put':
+            if ($remote)
+                Http::JsonOut(['error' => 'That\'s done on the server\'s own page, signed in there.'], 403);
             Limits::Check("name:{$a['name']}");
             try { $h = Accounts::ChangePassword($a, $b['head'] ?? null, (string)($b['old'] ?? ''), (string)($b['new'] ?? '')); }
             catch (\RuntimeException $e) { Limits::Fail("name:{$a['name']}"); throw $e; }
@@ -221,6 +307,30 @@ try
         case '/api/items/delete':
             Items::Delete($root, $name);
             Http::JsonOut(['ok' => true]);
+        // The drives that open this account (Settings on the page; the desktop app's "Sync with the web" links its drive).
+        case '/api/devices':
+            Http::JsonOut(['devices' => Devices::OfAccount($a['id'])]);
+        case '/api/devices/add':
+            Limits::Check("ip:$ip", 20);
+            try
+            {
+                $pub = Devices::CheckPub($pub);
+                Devices::Verify($pub, (string)($b['sig'] ?? ''), $host);
+            }
+            catch (\InvalidArgumentException $e) { Limits::Fail("ip:$ip", 20); throw $e; }
+            $d = Devices::Link($a['id'], $pub, $b['box'] ?? null, $b['nonce'] ?? null, (string)($b['device'] ?? ''));
+            Http::JsonOut(['pub' => $pub, 'added' => $d['added']]);
+        case '/api/devices/remove':
+            Devices::Remove($a['id'], $pub);
+            Http::JsonOut(['ok' => true]);
+    }
+    // The account's own settings and the admin's: for the page on this site, never a client with a token.
+    if ($remote && ($path === '/api/account/rename' || str_starts_with($path, '/api/admin')))
+        Http::JsonOut(['error' => 'That\'s done on the server\'s own page, signed in there.'], 403);
+    if ($path === '/api/account/rename')
+    {
+        $a = Accounts::Rename($a, $name);
+        Http::JsonOut(['name' => $a['name']]);
     }
     // The admin's: the Server panel. The same things web/bin/xevault does on the server; no vault is open to any of it.
     if (str_starts_with($path, '/api/admin'))
