@@ -1130,7 +1130,7 @@ function DeploySetupLocal(string $file): int
         return 2;
     }
     $current = is_file($file) ? (array)(require $file) : [];
-    DeploySay($current ? "Changing $file (Enter keeps the value in brackets)" : 'Setting up deploys: a few questions, then web/deploy.php is saved (Enter takes the value in brackets)');
+    DeploySay($current ? "Changing $file (Enter keeps the value in brackets)" : "Setting up deploys: a few questions, then $file is saved (Enter takes the value in brackets)");
     $probe = DeployWhich(['ssh']) === null ? null : function (string $ssh, int $port) {
         return DeployProbe(['ssh' => $ssh, 'port' => $port]);
     };
