@@ -78,6 +78,9 @@ store.onreload = (r) => apply(r);
 /** What the entry module uses: open the window, lock it, hand it the drives, show a document it took (a sync), close the dialogs; onlock is its hook. */
 export const ui = { opened, lock, setDrives, drawCopyDrives, driveRow, busy, apply, closeDialogs, onlock: null };
 const where = () => state.place?.where ?? 'the drive';
+/** False for a drive the browser was handed (place.readonly: it can read the files, not write them): the window shows, and changes nothing. */
+const canWrite = () => !state.place?.readonly;
+const READ_ONLY = 'A browser can read the drive it was handed, not write it: changes are made in the desktop app, or in an account on this server.';
 
 const lockEl = qs('[data-lock]');
 const appEl = qs('[data-app]');
@@ -117,7 +120,8 @@ function opened(place, r, created = false) {
   touched();
   qs('[data-copy]').hidden = !place.drive;
   qsa('[data-drive-only]').forEach((el) => { el.hidden = !place.drive; });
-  qsa('[data-web-only]').forEach((el) => { el.hidden = place.drive; });
+  qsa('[data-web-only]').forEach((el) => { el.hidden = place.drive || !!place.readonly; });
+  qsa('[data-writable]').forEach((el) => { el.hidden = !canWrite(); });
   if (created) toast(place.drive ? `A vault is made on ${place.name}. Add your first password, or drop files in.` : 'Your vault is ready. Add your first password, or drop files in.');
   qs('[data-search]').value = '';
   if (window.phpxe) window.phpxe.window.setTitle(`xe-vault · ${place.name}`).catch(() => {});
@@ -165,7 +169,7 @@ function drawSide() {
     type: 'button', class: state.cat === id && !state.q ? 'active' : '',
     onclick: () => { state.cat = id; state.q = ''; qs('[data-search]').value = ''; drawSide(); drawMain(); },
   }, h('span', { class: 'name' }, name), h('span', { class: 'count' }, String(count)),
-  cat ? h('span', { class: 'edit', role: 'button', tabindex: '0', title: 'Rename or delete', 'aria-label': `Rename or delete ${name}`,
+  cat && canWrite() ? h('span', { class: 'edit', role: 'button', tabindex: '0', title: 'Rename or delete', 'aria-label': `Rename or delete ${name}`,
     onclick: (ev) => { ev.stopPropagation(); catDialog(cat); },
     onkeydown: (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); catDialog(cat); } } }, '✎') : null);
   nav.append(item('all', 'Everything', d.entries.length + d.files.length));
@@ -174,9 +178,9 @@ function drawSide() {
     nav.append(h('div', { class: 'sep' }));
     for (const c of [...d.categories].sort(byName)) nav.append(item(c.id, c.name, n[c.id] ?? 0, c));
   }
-  qs('[data-drive-line]').textContent = `${state.place.drive ? '💾' : '☁'} ${state.place.name}`;
+  qs('[data-drive-line]').textContent = `${state.place.drive || state.place.readonly ? '💾' : '☁'} ${state.place.name}`;
   qs('[data-drive-line]').title = state.place.path;
-  qs('[data-saved]').textContent = state.saved ? `Saved ${when(state.saved)} on ${where()}.` : `Nothing saved on ${where()} yet.`;
+  qs('[data-saved]').textContent = !canWrite() ? `Read from ${where()}, which a browser can't write.` : state.saved ? `Saved ${when(state.saved)} on ${where()}.` : `Nothing saved on ${where()} yet.`;
 }
 
 /** The page took an answer with the whole document: show it. */
@@ -221,14 +225,14 @@ function drawMain() {
   const addPassword = () => h('button', { type: 'button', class: 'primary', onclick: () => entryDialog(null) }, '＋ Add a password');
   main.append(h('div', { class: 'head' },
     h('h2', {}, title, h('span', { class: 'count' }, [plural(entries.length, 'password', 'passwords'), files.length ? plural(files.length, 'file', 'files') : null].filter(Boolean).join(' · '))),
-    addFiles(), addPassword()));
+    canWrite() ? addFiles() : null, canWrite() ? addPassword() : null));
   if (!entries.length && !files.length) {
     const nothing = d.entries.length + d.files.length === 0;
     main.append(h('div', { class: 'empty' },
-      h('p', {}, q ? 'Nothing matches.' : nothing
+      h('p', {}, q ? 'Nothing matches.' : !canWrite() ? (nothing ? `The vault on ${where()} is empty.` : 'Nothing in this category.') : nothing
         ? 'The vault is empty. Add your first password, or drop files here: they\'re encrypted on the drive the moment they\'re saved, and never kept on this computer.'
         : 'Nothing in this category yet. Add a password, or drop files here.'),
-      q ? null : h('div', { class: 'buttons' }, addFiles(), addPassword())));
+      q || !canWrite() ? null : h('div', { class: 'buttons' }, addFiles(), addPassword())));
     return;
   }
   if (entries.length) {
@@ -275,7 +279,7 @@ function row(e, withCategory) {
           onclick: () => { if (shown) state.shown.delete(e.id); else state.shown.add(e.id); drawMain(); } }, shown ? '🙈' : '👁'),
         copyButton(() => e.password, 'Copy the password', true)]
       : h('span', { class: 'none' }, 'no password')),
-    h('div', { class: 'tools' }, h('button', { type: 'button', class: 'icon', title: 'Edit', 'aria-label': `Edit ${e.title}`, onclick: open }, '✎')));
+    h('div', { class: 'tools' }, h('button', { type: 'button', class: 'icon', title: canWrite() ? 'Edit' : 'Details', 'aria-label': `${canWrite() ? 'Edit' : 'Details of'} ${e.title}`, onclick: open }, canWrite() ? '✎' : '…')));
 }
 
 /** The copy button: the text it copies is only read when clicked (never in the markup). */
@@ -349,11 +353,12 @@ function fileRow(f, withCategory) {
       h('div', { class: 'sub', title: f.notes || '' }, f.notes ? `${size(f.size)} · ${f.notes}` : fileFacts(f)))),
     h('div', { class: 'tools' },
       h('button', { type: 'button', class: 'primary', title: 'Save a copy of the file where you choose', onclick: () => saveCopy(f) }, '⤓ Save a copy'),
-      h('button', { type: 'button', class: 'icon', title: 'Rename, notes, category, delete', 'aria-label': `Edit ${f.name}`, onclick: open }, '✎')));
+      h('button', { type: 'button', class: 'icon', title: canWrite() ? 'Rename, notes, category, delete' : 'Details', 'aria-label': `${canWrite() ? 'Edit' : 'Details of'} ${f.name}`, onclick: open }, canWrite() ? '✎' : '…')));
 }
 
 /** Add files: the desktop's own file dialog (PHP reads the files chosen), else the browser's. */
 async function pickFiles() {
+  if (!canWrite()) { toast(READ_ONLY, true); return; }
   if (window.phpxe) {
     let paths;
     try { paths = await window.phpxe.dialog.open({ multiple: true, title: 'Files for the vault' }); } catch { paths = undefined; }
@@ -408,6 +413,7 @@ mainEl.addEventListener('drop', (e) => {
   e.preventDefault();
   dragDepth = 0;
   mainEl.classList.remove('drop');
+  if (!canWrite()) { toast(READ_ONLY, true); return; }
   if (e.dataTransfer.files.length) addBlobs(e.dataTransfer.files);
 });
 document.addEventListener('dragover', (e) => e.preventDefault());
@@ -466,6 +472,13 @@ function entryDialog(e) {
   qs('[data-generator]').hidden = true;
   entryForm.dataset.id = e?.id ?? '';
   strength(entryForm.password.value);
+  // On a drive the browser was handed: the fields to read (and the password to show), nothing to save.
+  const ro = !canWrite();
+  qsa('input, textarea', entryForm).forEach((el) => { el.readOnly = ro; });
+  entryForm.category.disabled = ro;
+  qs('[data-generate]').hidden = ro;
+  qs('button[type=submit]', entryForm).hidden = ro;
+  if (ro) qs('[data-entry-delete]').hidden = true;
   qs('[data-entry-dialog]').hidden = false;
   (e ? entryForm.password : entryForm.title).focus();
 }
@@ -592,6 +605,11 @@ function fileDialog(f) {
   fileForm.notes.value = f.notes ?? '';
   qs('[data-file-new-cat-field]').hidden = true;
   fileForm.dataset.id = f.id;
+  const ro = !canWrite();
+  qsa('input, textarea', fileForm).forEach((el) => { el.readOnly = ro; });
+  fileForm.category.disabled = ro;
+  qs('button[type=submit]', fileForm).hidden = ro;
+  qs('[data-file-delete]').hidden = ro;
   qs('[data-file-dialog]').hidden = false;
   fileForm.name.focus();
   const dot = f.name.lastIndexOf('.');
@@ -640,6 +658,7 @@ qs('[data-file-delete]').addEventListener('click', async () => {
 
 const catForm = qs('[data-cat-form]');
 function catDialog(c) {
+  if (!canWrite()) return;
   catForm.reset();
   qs('[data-cat-error]').textContent = '';
   qs('[data-cat-heading]').textContent = c ? 'Rename the category' : 'New category';
@@ -750,6 +769,7 @@ qs('[data-settings]').addEventListener('click', () => {
   qs('[data-autolock]').value = String(settings.autolock);
   qs('[data-clipclear]').value = String(settings.clipclear);
   qs('[data-password-form]').reset();
+  qs('[data-password-form]').hidden = !canWrite();
   qs('[data-password-error]').textContent = '';
   qs('[data-minlength]').minLength = MIN_PASSWORD;
   qs('[data-settings-dialog]').hidden = false;

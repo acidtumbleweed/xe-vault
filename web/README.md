@@ -28,17 +28,23 @@ sign in. It can't open a vault, and neither can anyone who copies its disk.
   terminal, stretched there, and not kept anywhere; everything after that happens in the browser. The same things
   are commands on the server (`php web/bin/xevault …`), and `xevault admin <name>` hands the place to another
   account.
-- **A drive as the way in**: a drive with a vault (the desktop app's) can sign in to an account without a name or
-  password. The page makes a signing key pair from the drive's vault key (so the same drive, or a copy of it, is the
-  same device everywhere, and nothing is added to the drive); the server keeps the public key and your account's
-  vault key sealed under the drive's key, which the server can't open. Signing in is a one-time challenge the server
-  sends and the drive signs, bound to the server's host: nothing reusable crosses the wire, and nothing of the drive
-  is stored on the phone. On a phone: "Sign in with a drive", pick `xe-vault/vault.json` from the drive, type the
-  drive's password. In the desktop app: "Sync with the web", with the server's address. The first time, an account
-  is made for the drive (as the sign-up rule allows: an invite code when it's `invite`; named `drive-<10 hex>` unless
-  you name it; its vault is the drive's, so the drive's password signs in to it by name too), or the drive is linked
-  to an account you have (its name and password, once; the account's key is then sealed for the drive). Settings
-  lists an account's drives and removes one; `Accounts` on the server sees nothing of them but their count.
+- **A drive, with or without an account**: "Open the vault on a drive" on the sign-in page opens a drive (the desktop
+  app's) in the browser alone: pick the drive (the page finds `xe-vault/vault.json` and the items under it; a browser
+  never shows a page the drives plugged in, so the pick is yours; in Chromium, computers and Android alike, the
+  drive's folder can be remembered in the browser, its name and the permission to read it, so one tap opens it next
+  time), type its password, and the vault is read here, read-only (a browser can't write a drive it's handed). The
+  server sees nothing: no request is made. "☁ Account", in that window, is the optional step: the drive signs in to
+  an account without a name or password. The page makes a signing key pair from the drive's vault key (so the same
+  drive, or a copy of it, is the same device everywhere, and nothing is added to the drive); the server keeps the
+  public key and your account's vault key sealed under the drive's key, which the server can't open. Signing in is a
+  one-time challenge the server sends and the drive signs, bound to the server's host: nothing reusable crosses the
+  wire, and nothing of the drive is stored on the phone. The first time, an account is made for the drive (as the
+  sign-up rule allows: an invite code when it's `invite`; named `drive-<10 hex>` unless you name it; its vault is the
+  drive's, so the drive's password signs in to it by name too), or the drive is linked to an account you have (its
+  name and password, once; the account's key is then sealed for the drive); what's on the drive is synced into the
+  account, and the window switches to it. In the desktop app the same happens from "Sync with the web", with the
+  server's address. Settings lists an account's drives and removes one; `Accounts` on the server sees nothing of
+  them but their count.
 - **Sessions**: a cookie the page can't read (`HttpOnly`, `Secure`, `SameSite=Strict`, `__Host-`), ended by locking,
   by 30 minutes without a request, by 12 hours whatever happens, and for every other device when the password changes.
   A session on its own opens nothing: the key is in the page, and only while it's open. The desktop app, syncing a
@@ -157,7 +163,7 @@ delete the folder and Serve again (it's test data), or name your account in a te
 | `web/autoload.php` | Composer's autoloader plus the web's classes, for a checkout whose vendor/ was dumped before web/src existed. |
 | `phpxe-web.json` (at the root) | The web side as the tools see it (xe-developer's Serve): docroot, front controller, environment, the one-time setup, the admin's commands. |
 | `src/Items.php` | The same file store as the desktop app's, with the account's folder as its root. |
-| `public/js/web.js`, `backend-web.js`, `admin.js` | The sign-in screen (a name, or a drive), Sync from the drive, the account's settings, the page's calls to this server, and the admin's Server panel; `device.js` and `sync.js`, like everything else in `public/js`, are shared with the desktop app. |
+| `public/js/web.js`, `backend-web.js`, `backend-files.js`, `admin.js` | The sign-in screen (a name, or a drive opened in the browser), the optional account from a drive, Sync from the drive, the account's settings, the page's calls to this server, the drive a browser was handed (read-only), and the admin's Server panel; `device.js` and `sync.js`, like everything else in `public/js`, are shared with the desktop app. |
 
 An account's folder *is* a drive vault: copied onto a removable drive as `xe-vault/`, the desktop app opens it with the
 same password (and the other way round, a drive's `xe-vault/` folder dropped into an account's folder is that

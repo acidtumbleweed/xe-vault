@@ -1,18 +1,23 @@
-// xe-vault's page on the web (web/public/index.php): sign in with a name and the vault's password, or make an account
-// (a name, a password, and an invite code when the server's signup rule is `invite`: typed, or filled in by a
-// /join/<code> link), or sign in with a drive plugged into this phone or computer (its vault.json picked, its
-// password typed: device.js makes the drive's signing key from its vault key, and the server keeps the account's key
-// sealed for the drive); app.js is the window once the vault is open, admin.js the Server panel the admin gets in
-// it, and sync.js brings what's newer on the drive into the account ("Sync from the drive"). The password is
+// xe-vault's page on the web (web/public/index.php). Two ways in:
+//  - A drive plugged into this phone or computer: its xe-vault folder (or files) picked, its password typed; the
+//    vault is opened in this browser alone (backend-files.js: read, never written; nothing is sent anywhere). An
+//    account on this server is optional, from the window's ☁ Account: the drive signs in to it with a key device.js
+//    makes from the vault key (the server keeps the account's key sealed for the drive), or an account is made for the
+//    drive, or the drive is linked to one; what's on the drive is synced into it (sync.js), and the window switches
+//    to the account, which can be written. Without an account, nothing online.
+//  - A name and the vault's password (an account made here: "Create an account", with an invite code when the
+//    server's signup rule is `invite`, typed or filled in by a /join/<code> link); "Sync from the drive" then brings
+//    what's newer on a drive into the account.
+// app.js is the window once a vault is open, admin.js the Server panel the admin gets in it. The password is
 // stretched here (Argon2id), the key opened here, and the server gets only a one-way sign-in secret and sealed
 // items (backend-web.js); it can't open anything.
 
 import { store } from './store.js';
 import { backend } from './backend-web.js';
+import { filesBackend, ours, canHandle, filesOfHandle, rememberedDrives, rememberDrive, forgetRemembered } from './backend-files.js';
 import * as fmt from './format.js';
-import * as doc from './document.js';
 import * as dev from './device.js';
-import { sync, said, backendSide, filesSide } from './sync.js';
+import { sync, said, backendSide } from './sync.js';
 import { ui, state, qs, qsa, h, toast, when, plural } from './app.js';
 import { wireServer } from './admin.js';
 
@@ -40,7 +45,7 @@ function draw() {
   const choose = 'choose a name and a password for your vault: it\'s stretched in this browser and opens the vault here; the server never sees it.';
   const first = firstAdmin ? ' This server has no admin yet: the first account made becomes it.' : '';
   qs('[data-lead]').textContent = byDrive
-    ? 'Plug the drive with your vault into this phone or computer, pick xe-vault/vault.json on it and type the drive\'s password. The drive proves itself to the server with a key made from its vault\'s; nothing of it is kept here or there.'
+    ? 'Plug the drive with your vault into this phone or computer, pick it (the page finds the vault on it) and type the drive\'s password. The vault is opened in this browser alone, read-only: nothing is sent anywhere. An account on this server, for a copy online, is optional.'
     : creating
       ? (signup === 'open' ? 'C' + choose.slice(1) : `Type the invite code you were given, then ${choose}`) + first
       : 'Your passwords and files, encrypted in this browser before they go anywhere. Sign in to open your vault.';
@@ -53,7 +58,7 @@ function draw() {
 }
 
 function focusFirst() {
-  if (byDrive) { (first ? qs('input[name=account]', driveForm) : qs('[data-drive-pw]')).focus(); return; }
+  if (byDrive) { qs('[data-drive-pw]').focus(); return; }
   const code = qs('[data-code]');
   (creating && signup !== 'open' && code.value === '' ? code : qs('[data-name]')).focus();
 }
@@ -92,16 +97,20 @@ qs('[data-toggle]').addEventListener('click', () => {
   focusFirst();
 });
 
-/** The window, open: who, the vault's document; `admin` shows the Server button. */
+/** Signed in to an account (so lock signs out). */
+let signedIn = false;
+/** The window, open on an account: who, the vault's document; `admin` shows the Server button. */
 function open(who, r, created = false) {
   const wasFirst = firstAdmin;
   firstAdmin = firstAdmin && !who.admin;
+  signedIn = true;
   form.reset();
   driveForm.reset();
   note.hidden = true;
   draw();
   ui.opened({ name: who.name, path: location.host, drive: false, where: 'the server' }, r, created && !who.admin);
   qs('[data-server]').hidden = !who.admin;
+  qs('[data-cloud]').hidden = true;
   if (created && who.admin && wasFirst) toast('Your vault is ready, and you\'re this server\'s admin: 🛠 Server, in the sidebar, has its settings.');
 }
 
@@ -152,216 +161,372 @@ form.addEventListener('submit', async (e) => {
 
 // endregion
 
-// region signing in with a drive
+// region a drive, opened in this browser
 
 const driveForm = qs('[data-drive-form]');
 const driveErr = qs('[data-drive-error]');
 const driveFile = qs('[data-drive-file]');
+const driveFolder = qs('[data-drive-folder]');
 /** The sign-in card shows the drive's way in. */
 let byDrive = false;
-/** The vault.json picked from the drive (a File), or null. */
-let picked = null;
-/** The drive opened and found unknown to the server: what the first use needs, until it's done or the person goes back. */
-let first = null;
-/** The drive the vault was opened with, while it's open: {key, device, head}; "Sync from the drive" uses it without asking again. */
+/** What the person picked from the drive, by name: vault.json and the .xev items (a folder pick brings them all at once). */
+let picked = new Map();
+/** The drive's name, when a folder pick told it (the handle's name, or the folder's; 'xe-vault' itself says nothing). */
+let pickedName = null;
+/** The drive open in this browser (or opened, before the account was): {key, head, secret, backend (over its files), files}; forgotten at lock. */
 let drive = null;
 
-function drawDrive() {
-  qs('[data-drive-file-name]').textContent = picked ? `${picked.name} (${doc.sizeText(picked.size)})` : 'In the drive\'s xe-vault folder.';
-  qs('[data-drive-pw-field]').hidden = !!first;
-  qs('[data-drive-first]').hidden = !first;
-  qs('[data-drive-pick]').hidden = !!first;
-  qs('[data-drive-file-name]').hidden = !!first;
-  const make = first && qs('input[name=first]:checked', driveForm)?.value !== 'link' && signup !== 'off';
-  qs('[data-drive-make-choice]').hidden = signup === 'off';
-  if (first && signup === 'off') qs('input[name=first][value=link]', driveForm).checked = true;
-  qs('[data-drive-make]').hidden = !first || !make;
-  qs('[data-drive-link]').hidden = !first || make;
-  qs('[data-drive-code-field]').hidden = signup !== 'invite';
-  qs('[data-drive-go]').textContent = !first ? 'Sign in with the drive' : make ? 'Make the account' : 'Link the drive';
-  if (first) {
-    qs('[data-drive-first-note]').textContent = 'This drive opens no account on this server yet.'
-      + (signup === 'off' ? ' The server isn\'t taking new accounts, so link it to one you have.' : signup === 'invite' ? ' An account can be made for it with an invite code, or it can be linked to one you have.' : ' An account can be made for it, or it can be linked to one you have.');
+/** Takes the files picked (this app's only, backend-files.js ours()) into `into`, by name; a folder is the whole drive, so it replaces what was picked before. Answers the folder's name, if the pick told it. */
+function take(files, into, whole = false) {
+  if (whole) into.clear();
+  let name = null;
+  for (const f of ours(files)) {
+    into.set(f.name, f);
+    const top = (f.webkitRelativePath || '').split('/')[0];
+    if (top && top !== 'xe-vault') name = top;
   }
+  return name;
 }
-qs('[data-drive-toggle]').addEventListener('click', () => {
+/** What was picked, in words: the drive's name, whether vault.json is there, how many items. */
+function pickedWords(map, opened = false, name = null) {
+  const items = [...map.keys()].filter((n) => /\.xev$/i.test(n));
+  if (!map.size && !opened) return `Nothing picked yet. Pick the drive itself${canHandle ? '' : ' (or its xe-vault folder)'}: the page finds the vault on it.`;
+  const parts = [];
+  if (map.has('vault.json')) parts.push(name ? `${name}: vault.json` : 'vault.json');
+  else parts.push(opened ? 'the drive you opened' : 'no vault.json yet (it opens the items)');
+  parts.push(items.length ? `${plural(items.length, 'item', 'items')}${items.includes('passwords.xev') ? ' with the passwords' : ', but no passwords.xev: the vault will look empty'}` : 'no items yet: the vault will look empty');
+  return parts.join(' · ');
+}
+function drawDrive() {
+  qs('[data-drive-picked]').textContent = pickedWords(picked, false, pickedName);
+  qs('[data-drive-remember-field]').hidden = !canHandle;
+}
+
+/**
+ * A folder handle (the File System Access API): the browser's permission asked (inside the person's tap), the vault's
+ * files found under it, taken into `into`. Answers the drive's name. A drive that isn't plugged in says so.
+ */
+async function takeHandle(handle, into) {
+  let perm = 'granted';
+  try { perm = await handle.requestPermission({ mode: 'read' }); } catch { /* an older handle: try reading */ }
+  if (perm !== 'granted') throw new Error(`The browser wasn't allowed to read ${handle.name}.`);
+  let got;
+  try { got = await filesOfHandle(handle); } catch (e) {
+    if (e?.name === 'NotFoundError') throw new Error(`${handle.name} isn't plugged in, or its folder moved. Plug it in and try again, or pick it anew.`);
+    throw e;
+  }
+  take(got.files, into, true);
+  return got.name;
+}
+/** The drives remembered in this browser, as buttons in `box` (one tap opens one; ✕ forgets it). */
+async function drawKnown(box, onPick) {
+  const list = await rememberedDrives();
+  box.hidden = !list.length;
+  box.replaceChildren(...list.map(({ name, handle }) => h('span', {},
+    h('button', { type: 'button', class: 'drive', title: `Open the vault on ${name} (the browser asks once to read it)`, onclick: () => onPick(name, handle) }, `💾 ${name}`),
+    h('button', { type: 'button', class: 'link forget', title: `Forget ${name} in this browser`, 'aria-label': `Forget ${name}`, onclick: async () => { await forgetRemembered(name); drawKnown(box, onPick); } }, '✕'))));
+}
+/** The folder picker: the File System Access API's where it exists (a handle that can be remembered), else the input's. */
+async function pickFolder(input, got) {
+  if (!canHandle) { input.click(); return; }
+  let handle;
+  try { handle = await window.showDirectoryPicker({ id: 'xe-vault-drive', mode: 'read' }); } catch (e) { if (e?.name === 'AbortError') return; throw e; }
+  await got(handle);
+}
+
+const knownBox = qs('[data-drive-known]');
+const pickedKnown = async (name, handle) => {
+  driveErr.textContent = '';
+  try {
+    pickedName = await takeHandle(handle, picked);
+    drawDrive();
+    qs('[data-drive-pw]').focus();
+  } catch (e) { driveErr.textContent = e.message; }
+};
+qs('[data-drive-toggle]').addEventListener('click', async () => {
   byDrive = true;
   creating = false;
-  first = null;
   note.hidden = true;
   driveForm.reset();
   draw();
   drawDrive();
-  if (!picked) driveFile.click();
+  await drawKnown(knownBox, pickedKnown);
+  if (!picked.size && !canHandle) driveFolder.click();
   else focusFirst();
 });
 qs('[data-drive-back]').addEventListener('click', () => {
-  if (first) { forgetFirst(); drawDrive(); driveErr.textContent = ''; focusFirst(); return; }
   byDrive = false;
-  picked = null;
+  picked = new Map();
+  pickedName = null;
   driveForm.reset();
   draw();
   focusFirst();
 });
-qs('[data-drive-pick]').addEventListener('click', () => driveFile.click());
-driveFile.addEventListener('change', () => {
-  picked = driveFile.files[0] ?? picked;
-  driveFile.value = '';
+qs('[data-drive-pick-folder]').addEventListener('click', () => pickFolder(driveFolder, async (handle) => {
   driveErr.textContent = '';
-  drawDrive();
-  if (picked) qs('[data-drive-pw]').focus();
-});
-driveForm.addEventListener('change', (e) => { if (e.target.name === 'first') { drawDrive(); focusFirst(); } });
-function forgetFirst() {
-  if (!first) return;
-  memzero(first.key);
-  first.device.forget();
-  first = null;
+  try {
+    pickedName = await takeHandle(handle, picked);
+    if (qs('[data-drive-remember]').checked) { await rememberDrive(handle); await drawKnown(knownBox, pickedKnown); }
+    drawDrive();
+    qs('[data-drive-pw]').focus();
+  } catch (e) { driveErr.textContent = e.message; }
+}).catch((e) => { driveErr.textContent = e.message; }));
+qs('[data-drive-pick]').addEventListener('click', () => driveFile.click());
+for (const input of [driveFile, driveFolder]) {
+  input.addEventListener('change', () => {
+    const name = take(input.files, picked, input === driveFolder);
+    if (input === driveFolder) pickedName = name;
+    input.value = '';
+    driveErr.textContent = '';
+    drawDrive();
+    if (picked.has('vault.json')) qs('[data-drive-pw]').focus();
+  });
 }
 
-/** vault.json as picked: its head (checked) and the key it opens with the password; the drive's identity from the key. */
-async function openDrive(file, password) {
-  let head;
-  try { head = fmt.checkHead(JSON.parse(await file.text())); } catch { throw new Error(`${file.name} isn't a vault's vault.json: pick the one in the drive's xe-vault folder.`); }
+/** The drive's files and password: its head (checked), the key, the drive's sign-in secret (for an account made for it). */
+async function openDrive(fb, password) {
+  const head = await fb.head();
   await tick();
   const pw = fmt.stretch(password, head);
   try {
-    const key = fmt.openVaultWith(head, pw);
-    return { head, key, device: dev.deviceOf(key), secret: fmt.loginSecret(pw) };
+    return { head, key: fmt.openVaultWith(head, pw), secret: fmt.loginSecret(pw), backend: fb };
   } finally { memzero(pw); }
-}
-/** The drive's answer to a fresh challenge from this server. */
-async function signed(device) {
-  return device.sign(dev.challengeText(host(), await backend.device.challenge(device.pub)));
-}
-/** The drive is the way in from now on: kept for "Sync from the drive", forgotten at lock. */
-function keepDrive(d) {
-  drive = { key: d.key, device: d.device, head: d.head };
-  first = null;
-  picked = null;
 }
 
 driveForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   driveErr.textContent = '';
-  if (!first && !picked) { driveErr.textContent = 'Pick vault.json on the drive first.'; driveFile.click(); return; }
-  if (!first && driveForm.password.value === '') { driveErr.textContent = 'Type the drive\'s password.'; qs('[data-drive-pw]').focus(); return; }
-  const mode = first ? (qs('input[name=first]:checked', driveForm)?.value === 'link' || signup === 'off' ? 'link' : 'make') : 'login';
-  if (mode === 'make' && signup === 'invite' && driveForm.code.value.trim() === '') { driveErr.textContent = 'Type the invite code you were given.'; driveForm.code.focus(); return; }
-  if (mode === 'link' && driveForm.name.value.trim() === '') { driveErr.textContent = 'Type your account\'s name.'; driveForm.name.focus(); return; }
-  if (mode === 'link' && driveForm.webpw.value === '') { driveErr.textContent = 'Type the account\'s password.'; driveForm.webpw.focus(); return; }
-  ui.busy(driveForm, true, mode === 'login' ? 'Opening the drive… a strong password takes a moment.' : mode === 'make' ? 'Making the account…' : 'Signing in… a strong password takes a moment.');
+  if (!picked.has('vault.json')) { driveErr.textContent = 'Pick the drive (or its xe-vault folder, or its vault.json) first.'; if (!canHandle) driveFolder.click(); return; }
+  if (driveForm.password.value === '') { driveErr.textContent = 'Type the drive\'s password.'; qs('[data-drive-pw]').focus(); return; }
+  ui.busy(driveForm, true, 'Opening the drive… a strong password takes a moment.');
+  try {
+    await fmt.ready;
+    const files = [...picked.values()];
+    const fb = filesBackend(files);
+    const d = await openDrive(fb, driveForm.password.value);
+    store.backend = fb;
+    let r;
+    // The store gets its own copy of the key (enter() zeroes the last one); the drive's stays here for the account and the sync.
+    try { r = await store.enter('drive', new Uint8Array(d.key)); } catch (e2) { memzero(d.key); throw e2; }
+    drive = { ...d, files, name: pickedName };
+    picked = new Map();
+    pickedName = null;
+    byDrive = false;
+    driveForm.reset();
+    draw();
+    ui.opened({ name: drive.name ?? 'the drive you plugged in', path: 'the files you picked, read in this browser alone', drive: false, readonly: true, where: 'the drive' }, r);
+    qs('[data-server]').hidden = true;
+    qs('[data-cloud]').hidden = false;
+    const here = r.data.sync?.url && sameServer(r.data.sync.url);
+    toast(here ? 'Opened from the drive, in this browser alone. This drive syncs with this server: ☁ Account, in the sidebar, opens yours.'
+      : 'Opened from the drive, in this browser alone: nothing was sent anywhere. ☁ Account, in the sidebar, keeps a copy online, if you want one.');
+  } catch (e2) {
+    driveErr.textContent = e2.message;
+    qs('[data-drive-pw]').focus();
+    qs('[data-drive-pw]').select();
+  } finally {
+    ui.busy(driveForm, false);
+  }
+});
+/** Whether a server's address (the document's sync.url) is this site. */
+function sameServer(url) {
+  try { return new URL(url).host.toLowerCase() === host(); } catch { return false; }
+}
+function forgetDrive() {
+  if (!drive) return;
+  memzero(drive.key);
+  drive = null;
+}
+
+// endregion
+
+// region the account, from a drive opened here (optional)
+
+const cloudForm = qs('[data-cloud-form]');
+const cloudErr = qs('[data-cloud-error]');
+/** The drive's identity, asked of the server and found unknown: the first-use choices are up; {device} until done or closed. */
+let first = null;
+
+function drawCloud() {
+  qs('[data-cloud-first]').hidden = !first;
+  const make = first && qs('input[name=first]:checked', cloudForm)?.value !== 'link' && signup !== 'off';
+  qs('[data-cloud-make-choice]').hidden = signup === 'off';
+  if (first && signup === 'off') qs('input[name=first][value=link]', cloudForm).checked = true;
+  qs('[data-cloud-make]').hidden = !first || !make;
+  qs('[data-cloud-link]').hidden = !first || make;
+  qs('[data-cloud-code-field]').hidden = signup !== 'invite';
+  qs('[data-cloud-go]').textContent = !first ? 'Open my account with this drive' : make ? 'Make the account and open it' : 'Link the drive and open it';
+  if (first) {
+    qs('[data-cloud-first-note]').textContent = 'This drive opens no account on this server yet.'
+      + (signup === 'off' ? ' The server isn\'t taking new accounts, so link the drive to one you have.' : signup === 'invite' ? ' An account can be made for it with an invite code from the server\'s admin, or it can be linked to one you have.' : ' An account can be made for it, or it can be linked to one you have.');
+  }
+}
+qs('[data-cloud]').addEventListener('click', () => {
+  cloudForm.reset();
+  cloudErr.textContent = '';
+  forgetFirst();
+  const status = qs('[data-cloud-status]');
+  const here = state.data?.sync?.url && sameServer(state.data.sync.url);
+  status.textContent = here ? 'This drive has synced with this server before, so it has an account here (or had one): open it, and what\'s newer on the drive goes in first.' : '';
+  status.hidden = !here;
+  drawCloud();
+  qs('[data-cloud-dialog]').hidden = false;
+  qs('[data-cloud-go]').focus();
+});
+cloudForm.addEventListener('change', (e) => { if (e.target.name === 'first') { drawCloud(); (qs('[data-cloud-make]').hidden ? cloudForm.name : cloudForm.account).focus(); } });
+function forgetFirst() {
+  if (!first) return;
+  first.device.forget();
+  first = null;
+}
+/** The drive's answer to a fresh challenge from this server. */
+async function signed(device) {
+  return device.sign(dev.challengeText(host(), await backend.device.challenge(device.pub)));
+}
+/** The account is open: what's on the drive synced in, then the window on the account (writable); the drive stays known for "Sync from the drive". */
+async function openAccount(who, key, created = false) {
+  ui.busy(cloudForm, true, 'Syncing the drive into the account…');
+  let r;
+  try {
+    r = await sync(backendSide('this account', backend, 'web', key), backendSide('the drive', drive.backend, 'drive', drive.key, false), (text) => ui.busy(cloudForm, true, text));
+  } catch (e) { memzero(key); throw e; }
+  const words = said(r.a, 'this account');
+  store.backend = backend;
+  const entered = await store.enter('web', key);
+  ui.closeDialogs();
+  open(who, entered, created);
+  toast(`${created ? `An account called ${who.name} is made for this drive. ` : 'Your account is open. '}${words || 'It has everything the drive has.'}`);
+}
+
+cloudForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  cloudErr.textContent = '';
+  const mode = first ? (qs('input[name=first]:checked', cloudForm)?.value === 'link' || signup === 'off' ? 'link' : 'make') : 'login';
+  if (mode === 'make' && signup === 'invite' && cloudForm.code.value.trim() === '') { cloudErr.textContent = 'Type the invite code you were given.'; cloudForm.code.focus(); return; }
+  if (mode === 'link' && cloudForm.name.value.trim() === '') { cloudErr.textContent = 'Type your account\'s name.'; cloudForm.name.focus(); return; }
+  if (mode === 'link' && cloudForm.webpw.value === '') { cloudErr.textContent = 'Type the account\'s password.'; cloudForm.webpw.focus(); return; }
+  ui.busy(cloudForm, true, mode === 'login' ? 'Asking the server about this drive…' : mode === 'make' ? 'Making the account…' : 'Signing in… a strong password takes a moment.');
   let pw = null;
   try {
     await fmt.ready;
     if (mode === 'login') {
-      const d = await openDrive(picked, driveForm.password.value);
+      const device = dev.deviceOf(drive.key);
       let who;
-      try { who = await backend.device.login(d.device.pub, await signed(d.device)); } catch (e2) {
-        memzero(d.key);
-        d.device.forget();
-        throw e2;
-      }
+      try { who = await backend.device.login(device.pub, await signed(device)); } catch (e2) { device.forget(); throw e2; }
       if (who.unknown) {
-        first = d;
-        driveForm.password.value = '';
-        drawDrive();
-        ui.busy(driveForm, false);
-        focusFirst();
+        first = { device };
+        ui.busy(cloudForm, false);
+        drawCloud();
+        (signup === 'off' ? cloudForm.name : cloudForm.account).focus();
         return;
       }
-      const key = dev.openKey(who, d.key);
-      const r = await store.enter('web', key);
-      keepDrive(d);
-      open(who, r);
+      device.forget();
+      await openAccount(who, dev.openKey(who, drive.key));
     } else if (mode === 'make') {
-      const d = first;
-      const sealed = dev.sealKey(d.key, d.key);
-      const who = await backend.device.join({ pub: d.device.pub, sig: await signed(d.device), name: driveForm.account.value.trim(), code: signup === 'invite' ? driveForm.code.value.trim() : '',
-        head: d.head, secret: d.secret, box: sealed.box, nonce: sealed.nonce, device: '' });
-      const r = await store.enter('web', new Uint8Array(d.key));
-      keepDrive(d);
-      open(who, r, true);
+      const { device } = first;
+      const sealed = dev.sealKey(drive.key, drive.key);
+      const who = await backend.device.join({ pub: device.pub, sig: await signed(device), name: cloudForm.account.value.trim(), code: signup === 'invite' ? cloudForm.code.value.trim() : '',
+        head: drive.head, secret: drive.secret, box: sealed.box, nonce: sealed.nonce, device: '' });
+      forgetFirst();
+      await openAccount(who, new Uint8Array(drive.key), true);
     } else {
-      const d = first;
-      const name = driveForm.name.value.trim();
+      const { device } = first;
+      const name = cloudForm.name.value.trim();
       const k = await backend.kdf(name);
-      pw = fmt.stretch(driveForm.webpw.value, fmt.hex.to(k.salt), Number(k.ops), Number(k.mem));
+      await tick();
+      pw = fmt.stretch(cloudForm.webpw.value, fmt.hex.to(k.salt), Number(k.ops), Number(k.mem));
       const who = await backend.login(name, fmt.loginSecret(pw));
       const head = await backend.head();
       if (!head) throw new Error('That account has no vault yet.');
       const key = fmt.openVaultWith(head, pw);
-      const sealed = dev.sealKey(key, d.key);
-      await backend.devices.add({ pub: d.device.pub, sig: await signed(d.device), box: sealed.box, nonce: sealed.nonce, device: '' });
-      const r = await store.enter('web', key);
-      keepDrive(d);
-      open(who, r);
-      toast(`The drive is linked to ${who.name}: from now on it signs in on its own.`);
+      const sealed = dev.sealKey(key, drive.key);
+      try { await backend.devices.add({ pub: device.pub, sig: await signed(device), box: sealed.box, nonce: sealed.nonce, device: '' }); } catch (e2) { memzero(key); throw e2; }
+      forgetFirst();
+      await openAccount(who, key);
+      toast(`The drive is linked to ${who.name}: from now on it opens the account on its own.`);
     }
   } catch (e2) {
-    driveErr.textContent = e2.message;
-    if (mode === 'login') { qs('[data-drive-pw]').focus(); qs('[data-drive-pw]').select(); }
+    drawCloud();
+    cloudErr.textContent = e2.message;
   } finally {
+    ui.busy(cloudForm, false);
     memzero(pw);
-    ui.busy(driveForm, false);
   }
 });
 
 // endregion
 
-// region sync from the drive
+// region sync from the drive (into the account)
 
 const syncForm = qs('[data-sync-form]');
 const syncFiles = qs('[data-sync-files]');
-/** What the person picked for the sync, by name: the .xev items, and vault.json when the drive isn't the one signed in with. */
+const syncFolder = qs('[data-sync-folder]');
+/** What the person picked for the sync, by name: the .xev items, and vault.json when the drive isn't the one opened here. */
 let syncPicked = new Map();
+
+let syncName = null;
 
 function drawSync() {
   const items = [...syncPicked.keys()].filter((n) => /\.xev$/i.test(n));
-  const head = syncPicked.get('vault.json') ?? null;
-  const needHead = !drive && !head;
+  const head = syncPicked.has('vault.json');
   qs('[data-sync-need-head]').hidden = !!drive;
   qs('[data-sync-pw-field]').hidden = !!drive && !head;
-  qs('[data-sync-picked]').textContent = !syncPicked.size ? 'Nothing picked yet.'
-    : [items.length ? `${plural(items.length, 'item', 'items')}${items.includes('passwords.xev') ? ' (the passwords among them)' : ' (no passwords.xev yet)'}` : 'no items yet', head ? 'vault.json' : drive ? 'the drive you signed in with' : 'no vault.json yet'].join(' · ');
-  qs('[data-sync-go]').disabled = !items.length || needHead;
+  qs('[data-sync-picked]').textContent = pickedWords(syncPicked, !!drive, syncName);
+  qs('[data-sync-go]').disabled = !items.length || (!drive && !head);
 }
-qs('[data-sync-drive]').addEventListener('click', () => {
+/** The vault.json picked is the drive's opened here (the same vault id): its key is at hand, so the file isn't needed and no password is asked. */
+async function dropOwnHead() {
+  const f = syncPicked.get('vault.json');
+  if (!drive || !f) return;
+  let same = false;
+  try { same = JSON.parse(await f.text()).id === drive.head.id; } catch { /* not a head: left for openDrive to refuse */ }
+  if (same) syncPicked.delete('vault.json');
+}
+const syncKnown = async (name, handle) => {
+  qs('[data-sync-error]').textContent = '';
+  try { syncName = await takeHandle(handle, syncPicked); await dropOwnHead(); } catch (e) { qs('[data-sync-error]').textContent = e.message; }
+  drawSync();
+};
+qs('[data-sync-drive]').addEventListener('click', async () => {
   syncForm.reset();
+  // The drive opened here (then the account): its items are at hand; pick again if the stick has changed since.
   syncPicked = new Map();
+  syncName = drive?.name ?? null;
+  if (drive) { take(drive.files, syncPicked); syncPicked.delete('vault.json'); }
   qs('[data-sync-error]').textContent = '';
   qs('[data-sync-summary]').hidden = true;
   drawSync();
   qs('[data-sync-dialog]').hidden = false;
-  syncFiles.click();
+  await drawKnown(qs('[data-sync-known]'), syncKnown);
+  if (!syncPicked.size && !canHandle) syncFolder.click();
 });
+qs('[data-sync-pick-folder]').addEventListener('click', () => pickFolder(syncFolder, (handle) => syncKnown(handle.name, handle)).catch((e) => { qs('[data-sync-error]').textContent = e.message; }));
 qs('[data-sync-pick]').addEventListener('click', () => syncFiles.click());
-syncFiles.addEventListener('change', () => {
-  for (const f of syncFiles.files) if (/\.xev$/i.test(f.name) || f.name === 'vault.json') syncPicked.set(f.name, f);
-  syncFiles.value = '';
-  qs('[data-sync-error]').textContent = '';
-  drawSync();
-});
+for (const input of [syncFiles, syncFolder]) {
+  input.addEventListener('change', async () => {
+    const name = take(input.files, syncPicked, input === syncFolder);
+    if (input === syncFolder) syncName = name;
+    input.value = '';
+    qs('[data-sync-error]').textContent = '';
+    await dropOwnHead();
+    drawSync();
+  });
+}
 syncForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   const errEl = qs('[data-sync-error]');
   errEl.textContent = '';
-  const head = syncPicked.get('vault.json') ?? null;
-  const items = [...syncPicked.values()].filter((f) => /\.xev$/i.test(f.name));
-  if (!items.length) { errEl.textContent = 'Pick the drive\'s items first.'; return; }
-  if (!drive && !head) { errEl.textContent = 'Pick the drive\'s vault.json too: it opens the items.'; return; }
+  const head = syncPicked.has('vault.json');
+  if (![...syncPicked.keys()].some((n) => /\.xev$/i.test(n))) { errEl.textContent = 'Pick the drive\'s items first.'; return; }
+  if (!drive && !head) { errEl.textContent = 'Pick the drive\'s xe-vault folder, or its vault.json too: it opens the items.'; return; }
   if (head && syncForm.password.value === '') { errEl.textContent = 'Type the drive\'s password.'; syncForm.password.focus(); return; }
   ui.busy(syncForm, true, 'Opening the drive…');
   let key = null;
   try {
-    if (head) {
-      await fmt.ready;
-      await tick();
-      const d = await openDrive(head, syncForm.password.value);
-      d.device.forget();
-      key = d.key;
-    }
-    const r = await sync(backendSide('this account', backend, 'web', store.key), filesSide('the drive', items, key ?? drive.key), (text) => ui.busy(syncForm, true, text));
+    await fmt.ready;
+    const fb = filesBackend([...syncPicked.values()]);
+    if (head) key = (await openDrive(fb, syncForm.password.value)).key;
+    const r = await sync(backendSide('this account', backend, 'web', store.key), backendSide('the drive', fb, 'drive', key ?? drive.key, false), (text) => ui.busy(syncForm, true, text));
     store.data = r.data;
     store.saved = r.a.saved;
     ui.apply({ data: r.data, saved: r.a.saved });
@@ -374,7 +539,7 @@ syncForm.addEventListener('submit', async (e) => {
     ui.busy(syncForm, false);
     errEl.textContent = e2.message;
   } finally {
-    if (key && key !== drive?.key) memzero(key);
+    memzero(key);
     drawSync();
   }
 });
@@ -390,11 +555,12 @@ async function drawDevices() {
   let list;
   try { list = await backend.devices.list(); } catch (e) { box.replaceChildren(h('p', { class: 'small bad-text' }, e.message)); return; }
   box.replaceChildren();
-  if (!list.length) { box.append(h('p', { class: 'small muted' }, 'None yet. Sign out, then "Sign in with a drive" and link it; or sync with this account from the desktop app.')); return; }
+  if (!list.length) { box.append(h('p', { class: 'small muted' }, 'None yet. Lock, open the drive here, and link it from ☁ Account; or sync with this account from the desktop app.')); return; }
+  const mine = drive ? (() => { const dv = dev.deviceOf(drive.key); const pub = dv.pub; dv.forget(); return pub; })() : null;
   for (const d of list) {
-    const mine = drive && d.pub === drive.device.pub;
-    const row = h('div', { class: 'device' + (mine ? ' mine' : '') },
-      h('span', { class: 'grow' }, h('b', {}, d.name || `Drive ${d.pub.slice(0, 10)}`), mine ? ' (the one you\'re signed in with)' : '',
+    const isMine = d.pub === mine;
+    const row = h('div', { class: 'device' + (isMine ? ' mine' : '') },
+      h('span', { class: 'grow' }, h('b', {}, d.name || `Drive ${d.pub.slice(0, 10)}`), isMine ? ' (the one you opened here)' : '',
         h('span', { class: 'what' }, `Linked ${when(d.added)}${d.seen ? `, last signed in ${when(d.seen)}` : ', never signed in yet'} · ${d.pub.slice(0, 16)}…`)),
       h('button', { type: 'button', class: 'small danger', onclick: async () => {
         try { await backend.devices.remove(d.pub); toast('The drive no longer opens this account.'); } catch (e) { toast(e.message, true); }
@@ -404,7 +570,7 @@ async function drawDevices() {
   }
 }
 qs('[data-settings]').addEventListener('click', () => {
-  if (state.place?.drive) return;
+  if (state.place?.drive || state.place?.readonly) return;
   qs('[data-account-name]').value = state.place?.name ?? '';
   qs('[data-account-error]').textContent = '';
   drawDevices();
@@ -428,14 +594,19 @@ accountForm.addEventListener('submit', async (e) => {
 // endregion
 
 ui.onlock = () => {
-  backend.logout();
-  if (drive) { memzero(drive.key); drive.device.forget(); drive = null; }
+  if (signedIn) backend.logout();
+  signedIn = false;
+  store.backend = backend;
+  forgetDrive();
   forgetFirst();
   creating = false;
   byDrive = false;
-  picked = null;
+  picked = new Map();
+  pickedName = null;
   syncPicked = new Map();
+  syncName = null;
   qs('[data-server]').hidden = true;
+  qs('[data-cloud]').hidden = true;
   draw();
   setTimeout(focusFirst, 50);
 };

@@ -72,18 +72,25 @@ password, so every xe app's things and your passwords travel together on one sti
 The same vault can live on a web host and be opened from a browser on any device, your phone included: the same
 window, and the same rule that nothing leaves the browser in the clear. The password is stretched in the browser,
 the key opened there, every item encrypted there; the server keeps encrypted files and a one-way hash to recognise
-you at sign-in, and can't open a vault. Accounts are made on the sign-in page, with an invite code from the server's
-admin unless the server is set open. On a phone, plug the drive in and **Sign in with a drive**: pick its
-`xe-vault/vault.json` and type the drive's password, and the drive signs you in (the same key and sign-in as the
-desktop's sync); **Sync from the drive**, in the sidebar, then brings what's newer on the drive into the account
-(pick the drive's items; a phone can read the drive, not write it, so the other direction is the desktop app's).
-Settings shows the drives that open the account and lets you name an account made for a drive.
+you at sign-in, and can't open a vault. An account is optional. **Open the vault on a drive** needs none: plug the
+drive into the phone or computer, pick it (the page finds `xe-vault/vault.json` and the items on it; in Chrome, on a
+computer or on Android, the drive can be remembered in the browser so that next time one tap opens it) and type the
+drive's password, and the vault is opened in the browser alone, read-only: nothing is sent anywhere, and a browser
+can read a drive it's handed but not write it. **☁ Account**, in that window's sidebar, is the step up: the drive
+signs in to an account on the server (a key made from its vault key: no name, no password, nothing stored on the
+phone), or an account is made for the drive (as the server's sign-up rule allows), or the drive is linked to an
+account you have; what's on the drive is synced into it, and the window switches to the account, which can be
+written. Accounts are also made on the sign-in page, with an invite code from the server's admin unless the server
+is set open. **Sync from the drive**, signed in, brings what's newer on a drive into the account (the other
+direction is the desktop app's **Sync with the web**). Settings shows the drives that open the account and lets you
+name an account made for a drive.
 [web/README.md](web/README.md) has what the server knows and doesn't, and the steps to put it on Hostinger or any
 PHP host (clone outside the web root, `composer install --no-dev && composer build`, `php web/bin/xevault setup`,
 `docroot`, `invite`).
 
 What it doesn't do yet: import and export of the passwords themselves, several vaults at once, filling passwords into
-a browser, looking at a file inside the window, syncing by itself (every sync is a click).
+a browser, looking at a file inside the window, syncing by itself (every sync is a click), writing a drive from a
+browser (a drive opened on the web is read-only; changes to it are the desktop app's, or an account's).
 
 ## Working on it
 
@@ -129,10 +136,10 @@ file (`.github/workflows/release.yml`, `bin/release.sh`).
 | `src/Items.php` | The file store: a vault's head and this app's items on a drive, checked for shape, written whole; stale writes refused. |
 | `lib/Vault.php`, `lib/Clock.php` | xe-agent's drive vault (a copy) and the one bit of its clock it needs. |
 | `public/js/format.js`, `document.js` | The vault's format in libsodium.js, and the passwords document with its rules (and `merge`: two copies made one, the newer record winning): the shared core. |
-| `public/js/store.js`, `backend.js`, `backend-web.js` | The vault as the page uses it (the key in memory, every change sealed here), and the calls to PHP on this computer or to a web server (this page's own, or another one the desktop syncs with). |
+| `public/js/store.js`, `backend.js`, `backend-web.js`, `backend-files.js` | The vault as the page uses it (the key in memory, every change sealed here), and where the files are: PHP on this computer, a web server (this page's own, or another one the desktop syncs with), or the drive a browser was handed (read-only; the vault found under the folder picked; a drive remembered where the browser allows). |
 | `public/js/device.js`, `sync.js` | A drive's identity for a web server (a signing key from its vault key; the account's key sealed for it), and the sync of two sides (a drive, an account; files across, documents merged). |
 | `pages/index.html`, `pages/web.html`, `components/` | The two pages (the drives' lock screen, the web's sign-in) around the one window (`vault-app.html`); phpxe templates → `build/`. |
-| `public/js/app.js`, `vault.js`, `web.js`, `admin.js`, `public/app.css` | The window: categories, passwords, files (adding, dropping, saving a copy), the copy-to-another-drive dialog, locking by itself; the desktop's lock screen and its Sync with the web; the web's sign-in (a name, or a drive), Sync from the drive and the account's settings; the web admin's Server panel. |
+| `public/js/app.js`, `vault.js`, `web.js`, `admin.js`, `public/app.css` | The window: categories, passwords, files (adding, dropping, saving a copy), the copy-to-another-drive dialog, locking by itself; the desktop's lock screen and its Sync with the web; the web's sign-in (a name, or a drive opened in the browser), the optional account from a drive, Sync from the drive and the account's settings; the web admin's Server panel. |
 | `web/` | The web server: front controller, accounts, sessions, limits, the admin's commands, its README. |
 | `phpxe-web.json` | The web side declared for the tools (xe-developer's Serve): its docroot, front controller, environment, one-time setup and the admin's commands. |
 | `public/vendor/` | libsodium.js (the sumo build), vendored. |

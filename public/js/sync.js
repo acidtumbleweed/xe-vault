@@ -88,12 +88,12 @@ export async function sync(a, b, progress = () => {}) {
         await to.put(item, text, null);
         continue;
       }
+      // The item's bytes (parseFileItem's data is a view into them): sealed again with the other key, then zeroed.
       const u = fmt.unseal(from.key, text);
-      let p;
-      try { p = doc.parseFileItem(u.data); } finally { memzero(u.data); }
       try {
+        const p = doc.parseFileItem(u.data);
         await to.put(item, fmt.seal(to.key, doc.APP, item, doc.FILE_LABEL, doc.fileItem(p.head.name, String(p.head.type ?? ''), p.data)).text, null);
-      } finally { memzero(p.data); }
+      } finally { memzero(u.data); }
     }
   };
   const remove = async (side, ids) => {

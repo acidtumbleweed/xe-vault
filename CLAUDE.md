@@ -106,11 +106,25 @@ no npm (Node is needed only to run the JS tests).
   name + drive password also sign in; named `drive-<10 hex>` unless named; the sign-up rule and invites hold;
   `Admin::Claim` too), and, signed in, `/api/devices` (list), `/api/devices/add` (link: signature + sealed key; one
   drive opens one account), `/api/devices/remove`, `/api/account/rename` (`Accounts::Rename`: the names index moves,
-  the id stays). On the web page (web.js): "Sign in with a drive" (a hidden file input for vault.json, the drive's
-  password → `openDrive`; unknown → make or link, in the card; the drive key is kept in `drive` while unlocked and
-  zeroed at lock), "Sync from the drive" (`filesSide` over picked .xev files, read-only: `sync()` merges into the
-  account; vault.json + password when the drive isn't the one signed in with), Settings' account section (rename,
-  the drives). In the desktop app (vault.js): "Sync with the web" (`webBackend(url)` from backend-web.js, a
+  the id stays). On the web page (web.js) **the drive comes first and the account is optional**: "Open the vault on a
+  drive" takes the drive's files (`backend-files.js`: `filesBackend(files)` is a read-only backend over them, every
+  write refused with `CANT_WRITE`; `ours(files)` keeps this app's files by their `webkitRelativePath`, so picking the
+  drive itself, or any folder above `xe-vault/`, finds the vault and leaves other apps' items alone; where the File
+  System Access API exists (`canHandle`: Chromium, Android included since Chrome 132; never Safari/Firefox) the
+  folder is a handle, `filesOfHandle` finds the vault under it, and `rememberDrive`/`rememberedDrives`/
+  `forgetRemembered` keep it in IndexedDB so the sign-in card lists "💾 <name>" buttons: one tap, `requestPermission`
+  inside it, the files read; nothing of the vault is stored) and the drive's password (`openDrive`), and opens the
+  window read-only: `ui.opened` with `place.readonly`, which app.js honours everywhere a write starts (`canWrite()`:
+  no add buttons, dialogs show without Save/Delete, drops and picks refused with `READ_ONLY`, `[data-writable]`
+  elements hidden, `data-web-only` ones too, the saved line says so); no request is made to the server at all (the
+  Settings click doesn't list devices then: a 401 would lock the page). "☁ Account" (`[data-cloud]`, the dialog in
+  web.html) is the step up: `device.login` → known → `openKey`, or unknown → make (`device.join`) or link
+  (`devices.add`), then `openAccount`: `sync()` the drive's files into the account (read-only side), `store.backend
+  = backend`, `store.enter('web', key)`, `open(who, …)`; the drive's key, head, files and name stay in `drive`
+  (its own copy: `store.enter` zeroes the last key) until lock, for "Sync from the drive" (the items at hand, the
+  drive's own vault.json dropped so no password is asked; another drive's needs vault.json + password) and for
+  Settings' "the one you opened here". A name + password sign-in works as before (`signedIn` says whether lock must
+  log out). In the desktop app (vault.js): "Sync with the web" (`webBackend(url)` from backend-web.js, a
   `client(base)` from http.js whose 401 doesn't lock this page; `serverOf` allows https, or http on 127.0.0.1 only;
   the first time make (the drive's password typed once more for the account's sign-in secret) or link; `sync()` with
   both sides writable; `sync.url` saved in the document first; the desktop CSP's connect-src allows `https:` and
@@ -135,7 +149,9 @@ no npm (Node is needed only to run the JS tests).
   the lock screen to list them and, unlocked, to lock when its drive is gone. Outside phpxe-desktop
   `XEVAULT_DRIVES=<folder>` makes each folder in `<folder>/run/media/you/` a drive (tests, Playwright).
 - Tests (must stay green): `composer test` = tests/run.php (the file store on fake drives, the routes on php -S)
-  then `node --test tests/js/*.test.mjs` (format, document and its merge, device, and compat: PHP's Vault and the JS open each other's
+  then `node --test tests/js/*.test.mjs` (format, document and its merge, device, sync (in-memory backends with
+  409s, both ways with different keys and one way from picked Files: it caught a reseal that zeroed a file's bytes
+  before sealing), and compat: PHP's Vault and the JS open each other's
   vaults and items, Argon2id at its cheapest; compat and device's PHP half skip with a note when php is missing). Browser checks: README
   "Working on it" + Playwright (two fake drives; seed through `import('/js/store.js')`, the page's own instance,
   never through PHP; a drop is a dispatched `drop` event with a DataTransfer; a download is Playwright's download
@@ -143,11 +159,17 @@ no npm (Node is needed only to run the JS tests).
   by `xevault setup --http --signup=open --first-admin`, the first account the admin, its Server panel, an invite
   from it, joining through /join/<token>, a phone viewport too; `setup`'s terminal prompt on a pty; the sync: the
   desktop page on `php -S -t public public/index.php` with fake drives and the web page together, "Sync with the
-  web" making an account for the drive, the phone signing in with `setInputFiles` of the drive's vault.json, both
-  sides edited, the merge, "Sync from the drive" with the items picked, linking a second drive to a named account).
+  web" making an account for the drive, the phone opening the drive read-only with `setInputFiles` of the
+  `webkitdirectory` input (a folder path), the read-only window, ☁ Account opening the account, both sides edited,
+  the merge, "Sync from the drive", an account made for a second drive from the phone, removed, linked again, and a
+  remembered drive through a handle (an OPFS folder stands in for the picker's, `rememberDrive` from the page)).
+  Chromium has `showDirectoryPicker`, so the e2e never clicks the folder button (a native dialog): it sets the
+  hidden input's files instead.
   Releases
   as xe-agent's: tag `v<version>` = phpxe-desktop.json's version; signed with PHPXE_SIGNING_KEY, packed (bin/,
   tests/ and web/ are excluded: the web is deployed from the repository, web/README.md).
 - Next (not built): a mobile pass on app.css (the window is usable on a phone but laid out for a desktop), a PWA
-  manifest, a sync that runs by itself (every sync is a click), and a second factor for sign-in. Keep the core
+  manifest, a sync that runs by itself (every sync is a click), writing the drive from a browser (a `readwrite`
+  handle where the File System Access API exists would let the web page be a full client of the drive, and sync
+  it both ways without the desktop app), and a second factor for sign-in. Keep the core
   (format, document, store, sync) free of anything that is a drive's or a server's.
